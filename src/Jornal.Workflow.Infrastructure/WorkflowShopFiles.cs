@@ -9,6 +9,7 @@ public sealed record ShopFile(string Name, string SourcePath, long Length, strin
     public bool Ignored { get; init; }
     public bool IsReadable { get; init; } = true;
     public bool ConfirmedProjectLink { get; init; }
+    internal string[] RequiredPrograms { get; init; } = [];
 }
 public sealed record ShopTreeFile(string RelativePath, long Length, string Sha256);
 public sealed record ShopTree(ShopTreeFile[] Files, string[] Directories);
@@ -28,6 +29,19 @@ public sealed record ShopTransferSelection(ShopProjectFiles Project, ShopFile[] 
     public ShopMapBundle MapBundle { get; init; }
     public string? InputKey { get; init; }
     public string? ArchivedFolder { get; init; }
+
+    public static string? RequiredProgramProblem(IEnumerable<ShopFile> selection)
+    {
+        var files = selection as ShopFile[] ?? selection.ToArray();
+        if (!files.Any(f => f.RequiredPrograms.Length > 0)) return null;
+        var programs = files.Where(f => f.Kind == ShopFileKind.Program && f.IsReadable && f.Length > 0)
+            .ToLookup(f => WorkflowShopDiscovery.Key(f.Name));
+        foreach (var map in files)
+            foreach (var name in map.RequiredPrograms)
+                if (programs[WorkflowShopDiscovery.Key(name)].Count() != 1)
+                    return $"Для карты «{map.Name}» выберите УП «{name}». Если файла нет, сохраните его рядом с картой и обновите подбор.";
+        return null;
+    }
 }
 
 // Explicit user operations only. No background scans, source markers or database writes.

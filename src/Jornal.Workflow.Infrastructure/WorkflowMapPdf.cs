@@ -16,7 +16,10 @@ internal sealed record MapPdfEdit(byte[]? Bytes, int Pages, int ChangedPages);
 // unrelated PDFs and unrecognised layouts are never stamped at guessed coordinates.
 internal static partial class WorkflowMapPdf
 {
-    private sealed record Cell(int Page, PdfRectangle Bounds, string Text, int[]? SignatureAnnotations = null);
+    private sealed record Cell(int Page, PdfRectangle Bounds, string Text, int[]? SignatureAnnotations = null)
+    {
+        internal PdfSharp.Pdf.PdfRectangle[]? NeighborAnnotations { get; init; }
+    }
     private sealed record Edge(double X1, double Y1, double X2, double Y2);
     internal static string Normalize(string value) => Regex.Replace(value, @"\s+", " ").Trim();
 
@@ -33,19 +36,20 @@ internal static partial class WorkflowMapPdf
         var cells = waterjet ? WaterjetCells(pdf, document, nativeKey, token) : BlockCells(pdf, document, nativeKey, rule, token);
         if (cells is null) return null;
         var normalized = Normalize(text);
-        var changes = waterjet ? [] : cells.Where(c => Normalize(c.Text) != normalized).ToArray();
-        if (!waterjet && changes.Length == 0) return new(null, cells.Count, 0);
+        var field = waterjet ? "НОМЕР ЗАКАЗА" : "Комментарий";
         using var input = new MemoryStream(source, writable: false);
         using var output = PdfReader.Open(input, PdfDocumentOpenMode.Modify);
-        if (waterjet)
-        {
-            cells = WaterjetAnnotations(cells, output);
-            changes = cells.Where(c => Normalize(c.Text) != normalized).ToArray();
-        }
+        cells = MapAnnotations(cells, output, field);
+        var changes = cells.Where(c => Normalize(c.Text) != normalized).ToArray();
+        foreach (var cell in cells.Where(c => c.NeighborAnnotations is not null && Normalize(c.Text) == normalized))
+            RequireClearCaption(cell, pdf.GetPage(cell.Page), field, output.Pages[cell.Page - 1]);
         if (changes.Length == 0) return new(null, cells.Count, 0);
-        if (output.SecuritySettings.IsEncrypted || !output.SecuritySettings.PermitModifyDocument ||
-            output.Internals.Catalog.Elements.ContainsKey("/Perms") || HasInteractiveForm(output, waterjet))
-            throw new WorkflowValidationException("PDF защищён или содержит интерактивные поля/электронную подпись. Автоматическое изменение недоступно.");
+        if (output.SecuritySettings.IsEncrypted || !output.SecuritySettings.PermitModifyDocument)
+            throw new WorkflowValidationException("PDF защищён от редактирования. Автоматическое изменение недоступно.");
+        if (output.Internals.Catalog.Elements.ContainsKey("/Perms"))
+            throw new WorkflowValidationException("В PDF есть ограничения на изменение документа. Автоматическое изменение недоступно.");
+        if (HasInteractiveForm(output))
+            throw new WorkflowValidationException("В PDF есть интерактивные поля или служебные данные подписи. Автоматическое изменение недоступно.");
         foreach (var cell in changes)
         {
             token.ThrowIfCancellationRequested();
@@ -54,14 +58,10 @@ internal static partial class WorkflowMapPdf
                 page.Elements.ContainsKey("/CropBox") && (Math.Abs(page.CropBox.X1 - page.MediaBox.X1) > .01 || Math.Abs(page.CropBox.Y1 - page.MediaBox.Y1) > .01 ||
                     Math.Abs(page.CropBox.X2 - page.MediaBox.X2) > .01 || Math.Abs(page.CropBox.Y2 - page.MediaBox.Y2) > .01))
                 throw Problem(cell.Page, "поворот или обрезка страницы пока не поддерживаются");
-            if (!waterjet && Enumerable.Range(0, page.Annotations.Count).Any(i => Intersects(page.Annotations[i].Rectangle, cell.Bounds)))
-                throw Problem(cell.Page, "поверх комментария есть пометка; проверьте её вручную");
             var managed = waterjet && RemoveWaterjetSignatureStream(page, nativeKey, cell.Page);
-            if (!managed && (!waterjet || ReadCell(original, cell.Bounds).Length > 0))
-            {
-                var clean = RemoveCellText(original, cell.Bounds);
+            if (!managed && (!waterjet || ReadCell(original, cell.Bounds).Length > 0) &&
+                RemoveCellText(original, cell.Bounds) is { } clean)
                 page.Contents.ReplaceContent(PdfSharp.Pdf.Content.ContentReader.ReadContent(clean));
-            }
             foreach (var index in (cell.SignatureAnnotations ?? []).OrderDescending()) page.Annotations.Remove(page.Annotations[index]);
             using (var graphics = XGraphics.FromPdfPage(page, XGraphicsPdfPageOptions.Append))
             {
@@ -79,7 +79,7 @@ internal static partial class WorkflowMapPdf
         }
         using var buffer = new MemoryStream(); output.Save(buffer, closeStream: false);
         var result = buffer.ToArray();
-        Verify(pdf, result, changes, text, token);
+        Verify(pdf, result, changes, text, field, token);
         return new(result, cells.Count, changes.Length);
     }
 
@@ -104,11 +104,8 @@ internal static partial class WorkflowMapPdf
                 WorkflowShopDiscovery.Rule.Gas or WorkflowShopDiscovery.Rule.Plasma => ".nc",
                 _ => null
             };
-            var cnc = WorkflowShopDiscovery.Field(p, "CNC").Trim().Trim('"').Trim();
-            // BLOK can export a valid map before the programs are saved. Discovery
-            // still requires a confirmed file selection when the references are missing.
-            var hasProgramReference = cnc.Length > 0 && !cnc.Equals("*not saved*", StringComparison.OrdinalIgnoreCase);
-            if (programExtension is null || (hasProgramReference && !cnc.EndsWith(programExtension, StringComparison.OrdinalIgnoreCase)))
+            var cnc = WorkflowShopDiscovery.BlockProgramReference(p);
+            if (programExtension is null || cnc is not null && !cnc.EndsWith(programExtension, StringComparison.OrdinalIgnoreCase))
                 throw Problem(page.Number, "ссылка CNC не соответствует станку проекта");
             var cell = FindCell(page); cells.Add(new(page.Number, cell, ReadCell(page, cell)));
         }
@@ -167,12 +164,13 @@ internal static partial class WorkflowMapPdf
         w.BoundingBox.Left >= cell.Left && w.BoundingBox.Right <= cell.Right && w.BoundingBox.Bottom >= cell.Bottom && w.BoundingBox.Top <= cell.Top)
         .OrderByDescending(w => Math.Round(w.Letters[0].StartBaseLine.Y / 3)).ThenBy(w => w.BoundingBox.Left).Select(w => w.Text));
 
-    private static byte[] RemoveCellText(Page page, PdfRectangle cell)
+    private static byte[]? RemoveCellText(Page page, PdfRectangle cell)
     {
         var letters = page.Letters.Where(l => !string.IsNullOrWhiteSpace(l.Value)).ToArray();
         var sequences = letters.Where(l => Inside(l, cell)).Select(l => l.TextSequence).ToHashSet();
         if (sequences.Any(s => letters.Any(l => l.TextSequence == s && !Inside(l, cell))) || page.Operations.Any(o => o.Operator == "Do"))
             throw Problem(page.Number, "текст комментария объединён с другими элементами PDF");
+        if (sequences.Count == 0) return null;
         var operations = page.Operations; var count = 0; var removed = new HashSet<int>();
         for (var i = 0; i < operations.Count; i++)
         {
@@ -219,7 +217,70 @@ internal static partial class WorkflowMapPdf
     }
     private static WorkflowValidationException DoesNotFit() => new("Подпись слишком длинная для ячейки даже при шрифте 8 пт. PDF не изменён; проверьте реквизиты или подпишите вручную.");
 
-    private static void Verify(PigDocument before, byte[] bytes, Cell[] changes, string text, CancellationToken token)
+    private static bool HasInteractiveForm(PdfSharp.Pdf.PdfDocument document)
+    {
+        if (document.Pages.Cast<PdfSharp.Pdf.PdfPage>().Any(p => p.Annotations.Cast<PdfSharp.Pdf.Annotations.PdfAnnotation>()
+            .Any(a => a.Elements.GetName("/Subtype") == "/Widget"))) return true;
+        if (!document.Internals.Catalog.Elements.ContainsKey("/AcroForm")) return false;
+        var form = document.Internals.Catalog.Elements.GetDictionary("/AcroForm");
+        // PDF editors keep annotation fonts in an empty AcroForm. Keep that resource dictionary;
+        // actual fields, XFA, signature flags and orphan widgets remain unsupported.
+        return form is null || form.Elements.GetArray("/Fields")?.Elements.Count != 0 ||
+            form.Elements.Keys.Any(k => k is not ("/Fields" or "/DR" or "/DA" or "/NeedAppearances" or "/Q"));
+    }
+
+    private static List<Cell> MapAnnotations(List<Cell> cells, PdfSharp.Pdf.PdfDocument pdf, string field)
+    {
+        var result = new List<Cell>();
+        foreach (var cell in cells)
+        {
+            var page = pdf.Pages[cell.Page - 1]; var signatures = new List<int>(); var texts = new List<string>();
+            List<PdfSharp.Pdf.PdfRectangle>? neighbors = null;
+            if (Normalize(cell.Text).Length > 0) texts.Add(Normalize(cell.Text));
+            for (var i = 0; i < page.Annotations.Count; i++)
+            {
+                var annotation = page.Annotations[i]; var rect = annotation.Rectangle; var content = Normalize(annotation.Contents ?? "");
+                var signature = annotation.Elements.GetName("/Subtype") == "/FreeText" &&
+                    rect.X1 >= cell.Bounds.Left - 3 && rect.X1 <= cell.Bounds.Left + 15 && Math.Abs(rect.Y2 - cell.Bounds.Top) <= 6 &&
+                    rect.Height <= 35 && rect.Width > 50 &&
+                    Regex.IsMatch(content, @"^\(?\s*\d+(?:[.,]\d+)?\s*мм\s*\)?\s+.+\bБЛЦБ\s*-\s*\S+", RegexOptions.IgnoreCase);
+                if (signature) { signatures.Add(i); texts.Add(content); }
+                else if (Math.Min(rect.X2, cell.Bounds.Right) - Math.Max(rect.X1, cell.Bounds.Left) > 1.5 &&
+                    Math.Min(rect.Y2, cell.Bounds.Top) - Math.Max(rect.Y1, cell.Bounds.Bottom) > 1.5)
+                {
+                    var centerX = (rect.X1 + rect.X2) / 2;
+                    var centerY = (rect.Y1 + rect.Y2) / 2;
+                    // A note centered in the order field may be part of the old caption.
+                    if (centerX > cell.Bounds.Left && centerX < cell.Bounds.Right &&
+                        centerY > cell.Bounds.Bottom && centerY < cell.Bounds.Top)
+                        throw Problem(cell.Page, $"в поле «{field}» есть неизвестная пометка");
+                    (neighbors ??= []).Add(rect);
+                }
+            }
+            result.Add(cell with
+            {
+                Text = string.Join("\n", texts.Distinct(StringComparer.Ordinal)),
+                SignatureAnnotations = signatures.ToArray(),
+                NeighborAnnotations = neighbors?.ToArray()
+            });
+        }
+        return result;
+    }
+
+    private static void RequireClearCaption(Cell cell, Page page, string field, PdfSharp.Pdf.PdfPage? existing = null)
+    {
+        if (cell.NeighborAnnotations is not { } neighbors) return;
+        bool Covers(PdfRectangle bounds) => neighbors.Any(note => Intersects(note, bounds));
+        if (page.Letters.Any(letter => !string.IsNullOrWhiteSpace(letter.Value) && Inside(letter, cell.Bounds) && Covers(letter.BoundingBox)) ||
+            existing is not null && (cell.SignatureAnnotations ?? []).Any(index =>
+            {
+                var rect = existing.Annotations[index].Rectangle;
+                return Covers(new(rect.X1, rect.Y1, rect.X2, rect.Y2));
+            }))
+            throw Problem(cell.Page, $"пометка перекрывает подпись в поле «{field}»");
+    }
+
+    private static void Verify(PigDocument before, byte[] bytes, Cell[] changes, string text, string field, CancellationToken token)
     {
         using var after = PigDocument.Open(bytes);
         if (before.NumberOfPages != after.NumberOfPages) throw new WorkflowValidationException("Проверка страниц PDF не прошла. Исходник сохранён.");
@@ -233,6 +294,7 @@ internal static partial class WorkflowMapPdf
                 old.Zip(current).Any(pair => pair.First.Value != pair.Second.Value ||
                     Math.Abs(pair.First.BoundingBox.Left - pair.Second.BoundingBox.Left) > .1 || Math.Abs(pair.First.BoundingBox.Bottom - pair.Second.BoundingBox.Bottom) > .1))
                 throw new WorkflowValidationException("Проверка подписи или содержимого PDF не прошла. Исходник не изменён.");
+            RequireClearCaption(cell, b, field);
         }
     }
     private static bool Intersects(PdfSharp.Pdf.PdfRectangle a, PdfRectangle b) => a.X1 < b.Right && a.X2 > b.Left && a.Y1 < b.Top && a.Y2 > b.Bottom;

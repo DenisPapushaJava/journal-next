@@ -1,6 +1,8 @@
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Jornal.Workflow.Core;
 using Jornal.Infrastructure.Diagnostics;
 
@@ -11,19 +13,25 @@ public partial class WorkflowOfficePendingWindow : Window
     private readonly WorkflowViewModel? _model;
     private readonly bool _closeApplication;
     private readonly CancellationToken _ownerToken;
+    private readonly WorkflowOfficeFileScope? _scope;
+    private readonly HashSet<Guid> _selected = [];
     private WorkflowOfficePendingFiles _files = new([], []);
     private CancellationTokenSource? _sending;
+    private bool _closeAfterStop;
 
     public WorkflowOfficePendingWindow() => InitializeComponent();
 
     internal WorkflowOfficePendingWindow(WorkflowViewModel model, WorkflowOfficePendingFiles files, bool closeApplication,
-        CancellationToken ownerToken) : this()
+        CancellationToken ownerToken, WorkflowOfficeFileScope? scope = null) : this()
     {
         _model = model;
         _files = files;
         _closeApplication = closeApplication;
         _ownerToken = ownerToken;
+        _scope = scope;
         Title = "Файлы для офиса";
+        _selected.UnionWith(files.Projects);
+        RenderProjectChoices();
         Render();
     }
 
@@ -38,6 +46,7 @@ public partial class WorkflowOfficePendingWindow : Window
         if (_sending is not null && e.CloseReason != WindowCloseReason.OSShutdown)
         {
             e.Cancel = true;
+            _closeAfterStop = true;
             CancelSending();
         }
         base.OnClosing(e);
@@ -66,7 +75,7 @@ public partial class WorkflowOfficePendingWindow : Window
     {
         _sending?.Cancel();
         KeepWorking.IsEnabled = false;
-        PendingSummary.Text = "Останавливаем отправку…";
+        PendingSummary.Text = "Останавливаем…";
     }
 
     private async void OnSend(object? sender, RoutedEventArgs e)
@@ -74,11 +83,13 @@ public partial class WorkflowOfficePendingWindow : Window
         if (_model is not { } model || _sending is not null) return;
         using var sending = CancellationTokenSource.CreateLinkedTokenSource(_ownerToken);
         _sending = sending;
-        var requested = _files;
-        var total = requested.Projects.Length;
+        var requested = _scope is null ? _files.Projects : _scope.Order.ActiveProjects.Select(project => project.Id)
+            .Where(id => _selected.Contains(id) && _files.Projects.Contains(id)).ToArray();
+        var total = requested.Length;
+        var checkedProjects = _scope is not null && total > 0 ? requested.ToHashSet() : null;
         WorkflowOfficeFileBatch? result = null;
         var problems = new List<string>();
-        var reportProgress = true;
+        var checkStopped = false;
         Render();
         KeepWorking.Focus();
         try
@@ -87,21 +98,40 @@ public partial class WorkflowOfficePendingWindow : Window
             {
                 var progress = new Progress<int>(completed =>
                 {
-                    if (!reportProgress || !IsVisible || !ReferenceEquals(_sending, sending) || sending.IsCancellationRequested) return;
+                    if (!IsVisible || !ReferenceEquals(_sending, sending) || sending.IsCancellationRequested) return;
                     PendingProgress.IsIndeterminate = false;
                     PendingProgress.Value = completed;
                     PendingSummary.Text = $"Обработано проектов: {completed} из {total}.";
                 });
-                result = await model.PublishOfficePendingFilesAsync(requested, progress, sending.Token);
-                problems.AddRange(result.Problems);
+                try
+                {
+                    result = await model.PublishOfficePendingFilesAsync(requested, progress, sending.Token, _scope);
+                    problems.AddRange(result.Problems);
+                }
+                catch (OperationCanceledException) when (sending.IsCancellationRequested) { }
             }
-            reportProgress = false;
-            PendingSummary.Text = "Проверяем оставшиеся файлы…";
-            var remaining = await model.RefreshOfficePendingFilesAsync(sending.Token).WaitAsync(sending.Token);
-            if (remaining is not null) _files = remaining;
-            else if (!sending.IsCancellationRequested) problems.Add("Не удалось повторно проверить файлы.");
+            if (!IsVisible || _ownerToken.IsCancellationRequested) return;
+            if (!_closeAfterStop && (!sending.IsCancellationRequested || _scope is not null))
+            {
+                using var checking = CancellationTokenSource.CreateLinkedTokenSource(_ownerToken);
+                _sending = checking;
+                KeepWorking.IsEnabled = true;
+                PendingSummary.Text = "Проверяем оставшиеся файлы…";
+                try
+                {
+                    var remaining = await model.RefreshOfficePendingFilesAsync(checking.Token, orderScope: _scope,
+                        projectIds: checkedProjects).WaitAsync(checking.Token);
+                    if (remaining is not null)
+                    {
+                        _files = checkedProjects is null ? remaining : _files.Update(checkedProjects, remaining);
+                        RenderProjectChoices();
+                    }
+                    else if (!checking.IsCancellationRequested) problems.Add("Не удалось повторно проверить файлы.");
+                }
+                catch (OperationCanceledException) when (checking.IsCancellationRequested) { }
+                checkStopped = checking.IsCancellationRequested;
+            }
         }
-        catch (OperationCanceledException) when (sending.IsCancellationRequested) { }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             problems.Add(ex is WorkflowValidationException ? ex.Message : "Не удалось завершить отправку. Проверьте связь с офисом.");
@@ -109,9 +139,10 @@ public partial class WorkflowOfficePendingWindow : Window
         }
         finally { _sending = null; }
         if (!IsVisible || _ownerToken.IsCancellationRequested) return;
-        if (sending.IsCancellationRequested)
+        var stopped = sending.IsCancellationRequested || checkStopped;
+        if (_closeAfterStop || _scope is null && stopped)
         {
-            _ = model.RefreshOfficePendingFilesAsync(_ownerToken);
+            _ = model.RefreshOfficePendingFilesAsync(_ownerToken, orderScope: _scope, projectIds: checkedProjects);
             Close(false);
             return;
         }
@@ -121,6 +152,7 @@ public partial class WorkflowOfficePendingWindow : Window
             return;
         }
         var status = result is null ? null : $"Отправлено файлов: {result.Sent}. Проектов без ошибок: {result.Completed} из {total}.";
+        if (stopped) status = Join(sending.IsCancellationRequested ? "Отправка остановлена." : "Проверка остановлена.", status ?? "");
         Render(status, problems);
         KeepWorking.Focus();
     }
@@ -128,8 +160,9 @@ public partial class WorkflowOfficePendingWindow : Window
     private void Render(string? status = null, List<string>? problems = null)
     {
         var running = _sending is not null;
-        var count = _files.Projects.Length;
+        var count = SelectedCount;
         PendingProgress.IsVisible = running;
+        ProjectChoices.IsEnabled = !running;
         if (running)
         {
             PendingProgress.IsIndeterminate = true;
@@ -138,19 +171,58 @@ public partial class WorkflowOfficePendingWindow : Window
         }
         PendingProblems.Text = problems is null ? "" : string.Join("\n", problems);
         PendingDetails.IsVisible = !running && problems is { Count: > 0 };
-        var summary = count > 0 ? $"Проектов с неотправленными файлами: {count}. Файлы хранятся на этом компьютере." : "";
+        var available = _files.Projects.Length;
+        var summary = available == 0 ? "" : _scope is not null ? "Выберите проекты этой заявки для отправки в офис." :
+            $"Проектов с неотправленными файлами: {available}. Файлы хранятся на этом компьютере.";
         if (_files.Incomplete)
             summary = Join(summary, "Некоторые локальные копии недоступны или заняты. Проверьте папки и закройте открытые файлы.");
-        else if (count == 0 && status is null)
+        else if (available == 0 && status is null)
             summary = "Неотправленных файлов нет.";
-        if (count > 0 && _model is { CanPublishOfficeFiles: false })
+        if (available > 0 && _model is { CanPublishOfficeFiles: false } && (_scope is null || _model.IsCurrentOfficeFileScope(_scope)))
             summary = Join(summary, "На сервере выключено удалённое сохранение.");
         PendingSummary.Text = running ? count > 0 ? "Готовим отправку в офис…" : "Проверяем локальные файлы…" : Join(status, summary);
         KeepWorking.Label = running ? "Остановить" : _closeApplication ? "Продолжить работу" : "Закрыть";
         KeepWorking.IsEnabled = true;
         ExitWithoutSending.IsVisible = _closeApplication && !running;
-        SendPendingFiles.IsVisible = !running && (count > 0 && _model is { CanPublishOfficeFiles: true } || count == 0 && _files.Incomplete);
-        SendPendingFiles.Label = count == 0 ? "Проверить снова" : _closeApplication ? "Отправить и закрыть" : "Отправить в офис";
+        UpdateSendButton();
+    }
+
+    private int SelectedCount => _scope is null ? _files.Projects.Length : _files.Projects.Count(_selected.Contains);
+
+    private void UpdateSendButton()
+    {
+        var available = _files.Projects.Length > 0;
+        var selected = SelectedCount;
+        var canCheck = _files.Incomplete && selected == 0;
+        var current = _scope is null || _model!.IsCurrentOfficeFileScope(_scope);
+        SendPendingFiles.IsVisible = _sending is null && current &&
+            (available && _model is { CanPublishOfficeFiles: true } || canCheck);
+        SendPendingFiles.IsEnabled = canCheck || selected > 0;
+        SendPendingFiles.Label = canCheck ? "Проверить снова" : _closeApplication ? "Отправить и закрыть" :
+            _scope is not null ? $"Отправить выбранные ({selected})" : "Отправить в офис";
+    }
+
+    private void RenderProjectChoices()
+    {
+        if (_scope is null) return;
+        ProjectChecks.Children.Clear();
+        foreach (var project in _scope.Order.ActiveProjects.Where(project => _files.Projects.Contains(project.Id)))
+        {
+            var check = new CheckBox
+            {
+                Content = new TextBlock { Text = project.Name, TextWrapping = TextWrapping.Wrap },
+                IsChecked = _selected.Contains(project.Id)
+            };
+            AutomationProperties.SetName(check, project.Name);
+            check.IsCheckedChanged += (_, _) =>
+            {
+                if (check.IsChecked == true) _selected.Add(project.Id);
+                else _selected.Remove(project.Id);
+                UpdateSendButton();
+            };
+            ProjectChecks.Children.Add(check);
+        }
+        ProjectChoices.IsVisible = ProjectChecks.Children.Count > 0;
     }
 
     private static string Join(string? first, string second) => string.IsNullOrEmpty(first) ? second :

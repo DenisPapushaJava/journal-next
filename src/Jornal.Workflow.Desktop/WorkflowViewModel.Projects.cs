@@ -187,7 +187,7 @@ public partial class WorkflowViewModel
     public double CalculationMaxHeight => !ShowProjectCalculation ? 0 : HasSelectedDraft ? double.PositiveInfinity : 88;
     private void NotifyProjectCalculation()
     { OnPropertyChanged(nameof(ShowProjectCalculation)); OnPropertyChanged(nameof(CalculationMaxHeight)); OnPropertyChanged(nameof(CalculationEmptyText)); }
-    partial void OnShowTrashedProjectsChanged(bool value) { RefreshProjects(); OnPropertyChanged(nameof(EmptyProjectText)); NotifyProjectCalculation(); }
+    partial void OnShowTrashedProjectsChanged(bool value) { RefreshProjects(); OnPropertyChanged(nameof(EmptyProjectText)); OnPropertyChanged(nameof(HasOrderOfficeFiles)); NotifyProjectCalculation(); }
     public bool NeedsProjectRoot => !IsRemoteStorage && string.IsNullOrWhiteSpace(_workspace.ProjectRoot);
     [ObservableProperty] private WorkflowProjectRow? _selectedProject;
     private bool _refreshingProjects;

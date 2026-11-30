@@ -318,6 +318,22 @@ public sealed class WorkflowShopTransferTests
         Assert.Equal(WorkflowShopDiscovery.Rule.Gas, WorkflowShopDiscovery.MachineRule(new("Любое имя", "block-html/v1") { Id = Guid.NewGuid(), LegacyName = "Газо-кислородная" }));
     }
 
+    [Theory]
+    [InlineData("AMJC")]
+    [InlineData("AWJC")]
+    public void ImportedAwjcNamesUseWaterjetShopRule(string legacyName)
+    {
+        var machine = new WorkflowMachine("AWJC", "waterjet-awjc/v1")
+        {
+            Id = Guid.NewGuid(), LegacyKey = "table:PriceMachine_awjc", LegacyName = legacyName, ProjectExtension = ".dig"
+        };
+
+        Assert.Equal(WorkflowShopDiscovery.Rule.Waterjet, WorkflowShopDiscovery.MachineRule(machine));
+        Assert.True(WorkflowMapSigning.Supports(machine));
+        Assert.Equal(WorkflowShopDiscovery.Rule.Unknown, WorkflowShopDiscovery.MachineRule(machine with { ImportProfile = null }));
+        Assert.Equal(WorkflowShopDiscovery.Rule.Unknown, WorkflowShopDiscovery.MachineRule(machine with { LegacyName = "Другой станок" }));
+    }
+
     [Fact]
     public void CoordinateFieldsKeepCncSeparateFromProjectAndRejectWrongMachineOrProject()
     {
@@ -326,7 +342,7 @@ public sealed class WorkflowShopTransferTests
             new("CNC:", 300, 750, 330, 760), new("полное имя 123.cnc", 340, 750, 510, 760),
             new("Станок:", 10, 730, 50, 740), new("3-Лазер", 60, 730, 160, 740) };
         var pdf = new SourceDocument(DocumentKind.Pdf, null, [], [new(1, 600, 800, words)]);
-        Assert.Equal(["полное имя 123.cnc"], WorkflowShopDiscovery.BlockReferences(pdf, f.Project, WorkflowShopDiscovery.Rule.Laser)!);
+        Assert.Equal(["полное имя 123.cnc"], WorkflowShopDiscovery.BlockReferences(pdf, f.Project, WorkflowShopDiscovery.Rule.Laser)!.Programs);
         Assert.Null(WorkflowShopDiscovery.BlockReferences(pdf, f.Project with { NativePath = "другой.rcam" }, WorkflowShopDiscovery.Rule.Laser));
         Assert.Null(WorkflowShopDiscovery.BlockReferences(pdf, f.Project, WorkflowShopDiscovery.Rule.Gas));
     }

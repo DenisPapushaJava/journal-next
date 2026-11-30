@@ -76,8 +76,7 @@ public static class WorkflowOfficeProjectPaths
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                if (Path.GetExtension(name).Equals(nativeExtension, StringComparison.OrdinalIgnoreCase) ||
-                    calculation.SourcePath is { } report && FileName(report).Equals(name, StringComparison.OrdinalIgnoreCase))
+                if (Path.GetExtension(name).Equals(nativeExtension, StringComparison.OrdinalIgnoreCase))
                     throw new WorkflowValidationException($"Файл «{name}» недоступен в офисной папке. Закройте его и повторите подбор.");
                 unavailable.Add(name);
             }

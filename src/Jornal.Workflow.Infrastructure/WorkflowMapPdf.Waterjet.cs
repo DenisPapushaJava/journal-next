@@ -11,19 +11,6 @@ internal static partial class WorkflowMapPdf
 {
     private const string WaterjetSignatureKey = "/JournalNextMapSignature";
 
-    private static bool HasInteractiveForm(PdfSharp.Pdf.PdfDocument document, bool waterjet)
-    {
-        if (waterjet && document.Pages.Cast<PdfSharp.Pdf.PdfPage>().Any(p => p.Annotations.Cast<PdfSharp.Pdf.Annotations.PdfAnnotation>()
-            .Any(a => a.Elements.GetName("/Subtype") == "/Widget"))) return true;
-        if (!document.Internals.Catalog.Elements.ContainsKey("/AcroForm")) return false;
-        if (!waterjet) return true;
-        var form = document.Internals.Catalog.Elements.GetDictionary("/AcroForm");
-        // PDF editors keep annotation fonts in an empty AcroForm. Keep that resource dictionary;
-        // actual fields, XFA, signature flags and orphan widgets remain unsupported.
-        return form is null || form.Elements.GetArray("/Fields")?.Elements.Count != 0 ||
-            form.Elements.Keys.Any(k => k is not ("/Fields" or "/DR" or "/DA" or "/NeedAppearances" or "/Q"));
-    }
-
     private static List<Cell>? WaterjetCells(PigDocument pdf, SourceDocument document, string nativeKey, CancellationToken token)
     {
         var headers = document.Pages.Select(WorkflowWaterjetShopMaps.AnalyzeHeader).ToArray();
@@ -60,30 +47,6 @@ internal static partial class WorkflowMapPdf
         var text = Regex.Replace(string.Join(" ", page.Words.Select(w => w.Text)), @"\s+", "").ToUpperInvariant();
         return !text.Contains("НОМЕРЗАКАЗА", StringComparison.Ordinal) && !text.Contains("DRAWING", StringComparison.Ordinal) &&
             !text.Contains("CNC", StringComparison.Ordinal) && new[] { "QUANTITY", "QUALITY", "CUTTINGLENGTH", "WEIGHT", "SINGLETIME", "TOTALTIME" }.All(s => text.Contains(s, StringComparison.Ordinal));
-    }
-
-    private static List<Cell> WaterjetAnnotations(List<Cell> cells, PdfSharp.Pdf.PdfDocument pdf)
-    {
-        var result = new List<Cell>();
-        foreach (var cell in cells)
-        {
-            var page = pdf.Pages[cell.Page - 1]; var signatures = new List<int>(); var texts = new List<string>();
-            if (Normalize(cell.Text).Length > 0) texts.Add(Normalize(cell.Text));
-            for (var i = 0; i < page.Annotations.Count; i++)
-            {
-                var annotation = page.Annotations[i]; var rect = annotation.Rectangle; var content = Normalize(annotation.Contents ?? "");
-                var signature = annotation.Elements.GetName("/Subtype") == "/FreeText" &&
-                    rect.X1 >= cell.Bounds.Left - 3 && rect.X1 <= cell.Bounds.Left + 15 && Math.Abs(rect.Y2 - cell.Bounds.Top) <= 6 &&
-                    rect.Height <= 35 && rect.Width > 50 &&
-                    Regex.IsMatch(content, @"^\(?\s*\d+(?:[.,]\d+)?\s*мм\s*\)?\s+.+\bБЛЦБ\s*-\s*\S+", RegexOptions.IgnoreCase);
-                if (signature) { signatures.Add(i); texts.Add(content); }
-                else if (Math.Min(rect.X2, cell.Bounds.Right) - Math.Max(rect.X1, cell.Bounds.Left) > 1.5 &&
-                    Math.Min(rect.Y2, cell.Bounds.Top) - Math.Max(rect.Y1, cell.Bounds.Bottom) > 1.5)
-                    throw Problem(cell.Page, "поверх поля «НОМЕР ЗАКАЗА» есть неизвестная пометка");
-            }
-            result.Add(cell with { Text = string.Join("\n", texts.Distinct(StringComparer.Ordinal)), SignatureAnnotations = signatures.ToArray() });
-        }
-        return result;
     }
 
     private static bool RemoveWaterjetSignatureStream(PdfSharp.Pdf.PdfPage page, string nativeKey, int pageNumber)

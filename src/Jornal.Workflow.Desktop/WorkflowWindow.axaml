@@ -437,6 +437,8 @@
               <WrapPanel>
                 <ui:JournalButton x:Name="PrepareWorkflowProject" Label="Добавить проект" Icon="plus" Command="{Binding AddProjectCommand}" Click="OnFocusProject" Margin="0,0,8,4" ToolTip.Tip="{Binding AddProjectHint}" ToolTip.ShowOnDisabled="True" />
                 <ui:JournalButton x:Name="RefreshWorkflowReports" Label="Рассчитать" Icon="list-checks" Click="OnCalculateOrder" Classes="primary" Margin="0,0,8,4" IsEnabled="{Binding CanCalculateOrder}" ToolTip.Tip="{Binding CalculateOrderHint}" ToolTip.ShowOnDisabled="True" />
+                <ui:JournalButton x:Name="WorkflowSendOrderFiles" Label="Отправить файлы в офис…" Click="OnOrderOfficePendingFiles"
+                                  IsVisible="{Binding HasOrderOfficeFiles}" IsEnabled="{Binding CanUse}" Margin="0,0,8,4" />
                 <CheckBox x:Name="WorkflowProjectTrashToggle" Content="{Binding ProjectTrashCaption}" IsChecked="{Binding ShowTrashedProjects, Mode=TwoWay}" Margin="4,0,0,4" VerticalAlignment="Center" />
                 <ui:JournalButton Label="Выбрать папку хранения…" Click="OnProjectStorageSettings" IsVisible="{Binding NeedsProjectRoot}" Margin="8,0,0,4" />
               </WrapPanel>

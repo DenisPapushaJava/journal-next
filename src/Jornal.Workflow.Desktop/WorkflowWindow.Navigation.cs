@@ -54,11 +54,17 @@ public partial class WorkflowWindow
         finally { _closeDialogPending = false; }
     }
 
-    private async void OnOfficePendingFiles(object? sender, RoutedEventArgs e)
+    private async void OnOfficePendingFiles(object? sender, RoutedEventArgs e) => await ReviewOfficePendingFilesAsync();
+
+    private async void OnOrderOfficePendingFiles(object? sender, RoutedEventArgs e) => await ReviewOfficePendingFilesAsync(currentOrderOnly: true);
+
+    private async Task ReviewOfficePendingFilesAsync(bool currentOrderOnly = false)
     {
         if (_closeDialogPending || OwnedWindows.Count > 0 || Model is not { HasOfficeWorkingCopies: true, CanUse: true } model) return;
+        var scope = currentOrderOnly ? model.CaptureOfficeFileScope() : null;
+        if (currentOrderOnly && scope is null) return;
         _closeDialogPending = true;
-        try { await ShowOfficePendingFilesAsync(model); }
+        try { await ShowOfficePendingFilesAsync(model, scope: scope); }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             if (IsVisible && ReferenceEquals(Model, model)) model.Error = "Не удалось проверить локальные файлы.";
@@ -72,10 +78,12 @@ public partial class WorkflowWindow
                 _closeAfterOfficeCheck = false;
                 if (IsVisible && !_lifetime.IsCancellationRequested) Close();
             }
+            else if (scope is not null && model.NeedsFullOfficePendingCheck && IsVisible && ReferenceEquals(Model, model) && !_lifetime.IsCancellationRequested)
+                _ = model.RefreshOfficePendingFilesAsync(_lifetime.Token);
         }
     }
 
-    private async Task<bool> ShowOfficePendingFilesAsync(WorkflowViewModel model, WorkflowCloseRequest? exit = null)
+    private async Task<bool> ShowOfficePendingFilesAsync(WorkflowViewModel model, WorkflowCloseRequest? exit = null, WorkflowOfficeFileScope? scope = null)
     {
         var token = _lifetime.Token;
         var choice = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -89,7 +97,7 @@ public partial class WorkflowWindow
         WorkflowOfficePendingFiles? files;
         try
         {
-            var scan = model.RefreshOfficePendingFilesAsync(checking.Token);
+            var scan = model.RefreshOfficePendingFilesAsync(checking.Token, orderScope: scope);
             await Task.WhenAny(scan, choice.Task);
             if (choice.Task.IsCompleted)
             {
@@ -107,6 +115,7 @@ public partial class WorkflowWindow
         }
         if (files is null || !IsVisible || !ReferenceEquals(Model, model) || token.IsCancellationRequested || OwnedWindows.Count > 0)
             return false;
+        if (scope is not null && !model.IsCurrentOfficeFileScope(scope)) return false;
         if (exit is not null)
         {
             if (!model.IsCloseRequestCurrent(exit))
@@ -116,7 +125,7 @@ public partial class WorkflowWindow
             }
             if (files is { Projects.Length: 0, Incomplete: false }) return true;
         }
-        return await new WorkflowOfficePendingWindow(model, files, closeApplication: exit is not null, token)
+        return await new WorkflowOfficePendingWindow(model, files, closeApplication: exit is not null, token, scope)
             { RequestedThemeVariant = ActualThemeVariant }.ShowDialog<bool>(this);
     }
 

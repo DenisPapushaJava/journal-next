@@ -367,6 +367,35 @@ public sealed class WorkflowAutomaticCalculationTests
     }
 
     [Theory]
+    [InlineData("текст")]
+    [InlineData("с именем проекта")]
+    [InlineData("скан")]
+    [InlineData("занят")]
+    public async Task UnrelatedPdfDoesNotPreventFirstHansCalculation(string kind)
+    {
+        using var f = new ProjectFixture(); await f.InitializeAsync();
+        var project = await f.AddAsync("HansLaser");
+        WriteHans(project, [(6000, 1500, 2, 6, "St-3_0")]);
+        var otherName = kind == "с именем проекта" ? project.Name + " — Деталь.pdf" : "Деталь.pdf";
+        var other = Path.Combine(Path.GetDirectoryName(project.NativePath!)!, otherName);
+        if (kind is "текст" or "с именем проекта")
+        {
+            using var pdf = new PdfSharp.Pdf.PdfDocument();
+            using (var graphics = XGraphics.FromPdfPage(pdf.AddPage()))
+                graphics.DrawString("Чертёж детали. Размеры в миллиметрах.", WorkflowPdfFont.Create(10), XBrushes.Black, new XPoint(50, 50));
+            pdf.Save(other);
+        }
+        else MapSigningFixture.CreateScan(other);
+        using var locked = kind == "занят" ? File.Open(other, FileMode.Open, FileAccess.Read, FileShare.None) : null;
+
+        var review = Assert.IsType<WorkflowReportReviewViewModel>(await f.Model.CalculateOrderAsync(Token));
+        Assert.Empty(review.GuidedCandidates);
+        Assert.True(await f.Model.FinalizeCalculationAsync(review, Token), f.Model.CalculationNotice);
+        var order = Assert.Single((await f.Store.ReadAsync(Token)).Orders);
+        Assert.Equal(Path.ChangeExtension(project.NativePath!, ".pdf"), Assert.Single(order.Specifications).Current.SourcePath);
+    }
+
+    [Theory]
     [InlineData(0)] [InlineData(24)]
     public async Task HansRecalculationAcceptsMixedSheetSizesAndPreservesTheOldReport(int additionalSizes)
     {

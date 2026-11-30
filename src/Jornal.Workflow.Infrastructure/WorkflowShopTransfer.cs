@@ -280,10 +280,14 @@ public static partial class WorkflowShopTransfer
                     (s.Project.ReviewReason ?? "Выбор файлов изменён.") + " Проверьте отмеченные УП и карты и подтвердите состав этого проекта.");
             if (s.Files.FirstOrDefault(f => !f.IsReadable) is { } unavailable)
                 throw new WorkflowValidationException($"Файл «{unavailable.Name}» недоступен. Закройте его и обновите подбор или исключите из комплекта.");
-            if (!s.Files.Any(f => f.Kind == ShopFileKind.Program) || !s.Files.Any(f => f.Kind == ShopFileKind.Map) || s.Files.Any(f => f.Length == 0))
-                throw new WorkflowValidationException($"Проект «{s.Project.Project.Name}»: выберите непустые УП и карту раскроя.");
             if (s.Files.Any(f => !s.Project.Files.Contains(f)) || s.Files.Select(f => f.Name).Distinct(ShopFileSystem.PathComparer).Count() != s.Files.Length)
                 throw new WorkflowValidationException("Состав изменился. Повторите подбор.");
+            if (s.Files.FirstOrDefault(f => f.Ignored) is { } ignored)
+                throw new WorkflowValidationException($"Файл «{ignored.Name}» исключён из комплекта. {ignored.Reason}.");
+            if (ShopTransferSelection.RequiredProgramProblem(s.Files) is { } programProblem)
+                throw new WorkflowValidationException($"Проект «{s.Project.Project.Name}»: {programProblem}");
+            if (!s.Files.Any(f => f.Kind == ShopFileKind.Program) || !s.Files.Any(f => f.Kind == ShopFileKind.Map) || s.Files.Any(f => f.Length == 0))
+                throw new WorkflowValidationException($"Проект «{s.Project.Project.Name}»: выберите непустые УП и карту раскроя.");
             var sources = selections.Select(p => Path.GetDirectoryName(p.Project.Project.NativePath!)!);
             if (!ShopFileSystem.Under(s.Project.Destination, root) || ShopFileSystem.PathComparer.Equals(s.Project.Destination, root) ||
                 sources.Any(source => ShopFileSystem.Under(s.Project.Destination, source) || ShopFileSystem.Under(source, s.Project.Destination)))

@@ -588,7 +588,8 @@ public partial class WorkflowViewModel : ObservableObject
         NotifyBendingFolders();
         foreach (var name in new[] { nameof(IsJournal), nameof(IsOrderOpen), nameof(IsCardVisible), nameof(IsNoCardSelected), nameof(HeaderSummary),
             nameof(OrderTitle), nameof(TotalText), nameof(BendingText), nameof(ProjectsStatus), nameof(IsCurrentOrderActive), nameof(IsCurrentCardStale),
-            nameof(HasCardReview), nameof(CardReviewText), nameof(TrashCaption), nameof(IsCurrentOrderMissing), nameof(HasPendingEdits), nameof(HasRecordedShopHandoff), nameof(CanClearShopHandoff) }) OnPropertyChanged(name);
+            nameof(HasCardReview), nameof(CardReviewText), nameof(TrashCaption), nameof(IsCurrentOrderMissing), nameof(HasPendingEdits), nameof(HasRecordedShopHandoff),
+            nameof(CanClearShopHandoff), nameof(HasOrderOfficeFiles) }) OnPropertyChanged(name);
         SaveSpecificationCommand.NotifyCanExecuteChanged();
     }
     partial void OnIsBusyChanged(bool value)

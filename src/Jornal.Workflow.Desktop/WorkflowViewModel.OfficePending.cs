@@ -3,9 +3,11 @@ using Jornal.Workflow.Core;
 
 namespace Jornal.Workflow.Desktop;
 
+internal sealed record WorkflowOfficeFileScope(WorkflowOrder Order, WorkflowOfficeStorageClient Client, string? CopiesRoot);
+
 public partial class WorkflowViewModel
 {
-    private CancellationTokenSource? _officePendingCheck;
+    private (CancellationTokenSource Cancellation, bool IsFull)? _officePendingCheck;
     private WorkflowOfficePendingFiles? _officePendingFiles;
     private readonly HashSet<Guid> _openedOfficeCopies = [];
     public string? OfficePendingFilesNotice => _officePendingFiles switch
@@ -15,37 +17,49 @@ public partial class WorkflowViewModel
         _ => null
     };
     public bool HasOfficePendingFilesNotice => !ShowOfflineJournal && OfficePendingFilesNotice is not null;
+    public bool HasOrderOfficeFiles => !ShowOfflineJournal && !ShowTrashedProjects && HasOfficeWorkingCopies &&
+        CurrentOrder is { IsDeleted: false } order && order.ActiveProjects.Any(project => project.NativePath is not null);
     internal bool CanPublishOfficeFiles => !ShowOfflineJournal && _connection.Office is { CanWrite: true } && _connection.RemoteClient is not null;
     internal bool HasOfficeWorkingCopies => _connection.RemoteClient is not null;
+    internal bool NeedsFullOfficePendingCheck { get; private set; } = true;
 
-    internal async Task<WorkflowOfficePendingFiles?> RefreshOfficePendingFilesAsync(CancellationToken token, bool recentlyOpenedOnly = false)
+    internal WorkflowOfficeFileScope? CaptureOfficeFileScope() => HasOrderOfficeFiles &&
+        CurrentOrder is { } order && _connection.RemoteClient is { } client ? new(order, client, OfficeCopiesRoot) : null;
+
+    internal bool IsCurrentOfficeFileScope(WorkflowOfficeFileScope scope) => !_cuttingTaskDetached &&
+        HasOrderOfficeFiles && CurrentOrder?.Id == scope.Order.Id && ReferenceEquals(_connection.RemoteClient, scope.Client) &&
+        OfficeCopiesRoot == scope.CopiesRoot;
+
+    internal async Task<WorkflowOfficePendingFiles?> RefreshOfficePendingFilesAsync(CancellationToken token, bool recentlyOpenedOnly = false,
+        WorkflowOfficeFileScope? orderScope = null, IReadOnlySet<Guid>? projectIds = null)
     {
         if (_cuttingTaskDetached || _connection.RemoteClient is not { } server) return null;
-        HashSet<Guid>? scope = null;
-        if (recentlyOpenedOnly)
+        if (orderScope is not null && !IsCurrentOfficeFileScope(orderScope)) return null;
+        var projects = orderScope?.Order.ActiveProjects.Where(project => project.NativePath is not null &&
+            (projectIds is null || projectIds.Contains(project.Id))).ToArray();
+        var scope = projects?.Select(project => project.Id).ToHashSet();
+        if (orderScope is null && recentlyOpenedOnly)
         {
             if (_officePendingCheck is not null) return _officePendingFiles;
             scope = _openedOfficeCopies.Concat(Projects.Where(row => row.CanPublishFiles).Select(row => row.Project.Id)).ToHashSet();
             if (scope.Count == 0) return _officePendingFiles;
         }
         using var check = CancellationTokenSource.CreateLinkedTokenSource(token);
-        _officePendingCheck?.Cancel();
-        _officePendingCheck = check;
+        if (scope is null) NeedsFullOfficePendingCheck = false;
+        else if (orderScope is not null && _officePendingCheck is { IsFull: true }) NeedsFullOfficePendingCheck = true;
+        _officePendingCheck?.Cancellation.Cancel();
+        _officePendingCheck = (check, scope is null);
         try
         {
             WorkflowOfficePendingFiles result;
-            try { result = await Task.Run(() => server.ScanPendingFilesAsync(check.Token, scope), check.Token); }
+            try { result = await Task.Run(() => server.ScanPendingFilesAsync(check.Token, scope, projects, orderScope?.CopiesRoot), check.Token); }
             catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
             {
                 AppDiagnostics.Capture(DiagnosticOperation.Unexpected, ex);
                 result = new([], [], IndexUnavailable: true);
             }
-            if (check.IsCancellationRequested || _cuttingTaskDetached || !ReferenceEquals(server, _connection.RemoteClient)) return null;
-            if (scope is not null && _officePendingFiles is { } previous)
-                result = result.IndexUnavailable ? previous with { IndexUnavailable = true } : new(
-                    previous.Projects.Where(id => !scope.Contains(id)).Concat(result.Projects).ToArray(),
-                    previous.Unavailable.Where(id => !scope.Contains(id)).Concat(result.Unavailable).ToArray(),
-                    previous.IndexUnavailable);
+            if (check.IsCancellationRequested || _cuttingTaskDetached || !ReferenceEquals(server, _connection.RemoteClient) ||
+                orderScope is not null && !IsCurrentOfficeFileScope(orderScope)) return null;
             if (!result.IndexUnavailable)
             {
                 var pending = result.Projects.ToHashSet();
@@ -54,20 +68,23 @@ public partial class WorkflowViewModel
                     (scope is null || scope.Contains(row.Project.Id))))
                     row.ApplyPendingOfficeFiles(pending.Contains(row.Project.Id));
             }
-            SetOfficePendingFiles(result);
-            return result;
+            var notice = scope is not null && _officePendingFiles is { } previous ? previous.Update(scope, result) : result;
+            SetOfficePendingFiles(notice);
+            return orderScope is null ? notice : result;
         }
         catch (OperationCanceledException) when (check.IsCancellationRequested) { return null; }
-        finally { if (ReferenceEquals(_officePendingCheck, check)) _officePendingCheck = null; }
+        finally { if (ReferenceEquals(_officePendingCheck?.Cancellation, check)) _officePendingCheck = null; }
     }
 
-    internal Task<WorkflowOfficeFileBatch> PublishOfficePendingFilesAsync(WorkflowOfficePendingFiles files, IProgress<int> progress,
-        CancellationToken token)
+    internal Task<WorkflowOfficeFileBatch> PublishOfficePendingFilesAsync(Guid[] projects, IProgress<int> progress,
+        CancellationToken token, WorkflowOfficeFileScope? scope = null)
     {
+        if (scope is not null && !IsCurrentOfficeFileScope(scope))
+            throw new WorkflowValidationException("Открытая заявка или подключение изменились. Откройте список файлов заново.");
         if (!CanPublishOfficeFiles || _connection.RemoteClient is not { } server)
             throw new WorkflowValidationException("На сервере выключено удалённое сохранение.");
         var orders = _workspace.Orders;
-        return Task.Run(() => server.PublishPendingFilesAsync(files.Projects, orders, progress, token), token);
+        return Task.Run(() => server.PublishPendingFilesAsync(projects, orders, progress, token, scope?.Order, scope?.CopiesRoot), token);
     }
 
     private void SetOfficePendingFiles(WorkflowOfficePendingFiles? files)
@@ -92,7 +109,8 @@ public partial class WorkflowViewModel
 
     private void ResetOfficePendingFiles()
     {
-        _officePendingCheck?.Cancel();
+        _officePendingCheck?.Cancellation.Cancel();
+        NeedsFullOfficePendingCheck = true;
         _openedOfficeCopies.Clear();
         SetOfficePendingFiles(null);
     }

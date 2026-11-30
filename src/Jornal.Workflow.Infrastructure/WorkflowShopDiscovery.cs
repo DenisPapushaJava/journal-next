@@ -8,11 +8,19 @@ namespace Jornal.Workflow.Infrastructure;
 public static class WorkflowShopDiscovery
 {
     internal enum Rule { Unknown, Laser, Hans, Waterjet, Gas, Plasma }
+    internal sealed record BlockMapLinks(string[] Programs, bool HasUnnamedProgram);
     internal static Rule MachineRule(WorkflowMachine machine)
     {
+        // Resolve imported AWJC aliases without changing the name used by price imports.
+        var legacyName = machine.LegacyName;
+        if (machine.ImportProfile == "waterjet-awjc/v1" &&
+            (string.Equals(legacyName, "AWJC", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(legacyName, "AMJC", StringComparison.OrdinalIgnoreCase)))
+            legacyName = "ГАР";
+
         var identities = WorkflowMachine.Defaults().Where(m => m.Id == machine.Id ||
             machine.LegacyKey is not null && m.LegacyKey == machine.LegacyKey ||
-            machine.LegacyName is not null && m.LegacyName == machine.LegacyName).ToArray();
+            legacyName is not null && m.LegacyName == legacyName).ToArray();
         var known = identities.Length == 1 ? identities[0] : null;
         return known?.LegacyName switch { "Лазер" => Rule.Laser, "HansLaser" => Rule.Hans, "ГАР" => Rule.Waterjet, "Газо-кислородная" => Rule.Gas,
             "Плазма" => Rule.Plasma, _ => Rule.Unknown };
@@ -83,7 +91,9 @@ public static class WorkflowShopDiscovery
                         "Файл недоступен. Закройте его и обновите подбор; ненужный файл можно оставить невыбранным.") { IsReadable = false });
                 }
             }
-            var links = new Dictionary<string, string[]>();
+            var links = new Dictionary<string, BlockMapLinks>();
+            var programs = files.Where(f => f.Kind == ShopFileKind.Program && f.IsReadable && f.Length > 0).ToLookup(f => Key(f.Name));
+            var nativeNames = ShopFileSystem.Names(folder, Path.GetExtension(project.NativePath));
             var foreignPrograms = new HashSet<string>();
             if (rule is Rule.Laser or Rule.Gas or Rule.Plasma)
                 foreach (var file in files.Where(f => f.IsReadable && f.Kind == ShopFileKind.Map).ToArray())
@@ -92,14 +102,20 @@ public static class WorkflowShopDiscovery
                     {
                         progress?.Report(new(WorkflowShopStage.Discovery, project.Name, file.Name, Activity: "Проверяем карту раскроя"));
                         var pdf = ReadMap(file.SourcePath, token);
-                        var references = BlockReferences(pdf, project, rule);
                         var after = await ShopFileSystem.FingerprintAsync(file.SourcePath, token);
                         if (after.Hash != file.Sha256) throw new WorkflowValidationException("Карта изменилась во время подбора. Повторите подбор.");
-                        if (references is not null && references.Length > 0)
+                        if (IsScan(pdf))
+                            files[files.IndexOf(file)] = file with { Ignored = true, Reason = "PDF без текстового слоя — пропускается" };
+                        else if (BlockReferences(pdf, project, rule) is { } references)
                         {
-                            var missing = references.Where(r => files.Count(f => f.Kind == ShopFileKind.Program && f.IsReadable && Key(f.Name) == Key(r) && f.Length > 0) != 1).ToArray();
+                            var missing = references.Programs.Where(r => programs[Key(r)].Count() != 1).ToArray();
                             if (missing.Length == 0) links[file.Name] = references;
-                            else files[files.IndexOf(file)] = file with { Reason = "Не найдена однозначная доступная УП из карты: " + string.Join(", ", missing) };
+                            files[files.IndexOf(file)] = file with
+                            {
+                                RequiredPrograms = references.Programs,
+                                Reason = missing.Length == 0 ? file.Reason :
+                                    "Не найдена однозначная доступная УП из карты: " + string.Join(", ", missing)
+                            };
                         }
                         else if (ForeignReferences(pdf, project) is { } foreign)
                         {
@@ -113,26 +129,42 @@ public static class WorkflowShopDiscovery
                     { files[files.IndexOf(file)] = file with { Reason = ex is WorkflowValidationException ? ex.Message : "Не удалось подтвердить PDF; откройте и проверьте вручную" }; }
                 }
             // Two maps for the same UP may be competing views/versions. Never choose one by date or suffix.
-            var duplicates = links.SelectMany(pair => pair.Value.Select(Key).Distinct().Select(reference => (Reference: reference, Hash: files.Single(f => f.Name == pair.Key).Sha256)))
+            var duplicates = links.SelectMany(pair => pair.Value.Programs.Select(Key).Distinct().Select(reference => (Reference: reference, Hash: files.Single(f => f.Name == pair.Key).Sha256)))
                 .GroupBy(v => v.Reference).Where(g => g.Select(v => v.Hash).Distinct().Count() > 1).Select(g => g.Key).ToHashSet();
-            var certain = links.Where(p => !p.Value.Any(v => duplicates.Contains(Key(v)))).ToArray();
-            foreach (var pair in links.Where(p => p.Value.Any(v => duplicates.Contains(Key(v)))))
+            var certain = links.Where(p => !p.Value.Programs.Any(v => duplicates.Contains(Key(v)))).ToArray();
+            foreach (var pair in links.Where(p => p.Value.Programs.Any(v => duplicates.Contains(Key(v)))))
             {
                 var index = files.FindIndex(f => f.Name == pair.Key);
-                files[index] = files[index] with { Reason = "Несколько разных карт ссылаются на одну УП: " + string.Join(", ", pair.Value.Where(v => duplicates.Contains(Key(v)))) + ". Карты: " +
-                    string.Join(", ", links.Where(other => other.Value.Any(v => pair.Value.Any(reference => Key(reference) == Key(v)))).Select(other => other.Key)) + ". Выберите актуальную карту." };
+                files[index] = files[index] with { Reason = "Несколько разных карт ссылаются на одну УП: " + string.Join(", ", pair.Value.Programs.Where(v => duplicates.Contains(Key(v)))) + ". Карты: " +
+                    string.Join(", ", links.Where(other => other.Value.Programs.Any(v => pair.Value.Programs.Any(reference => Key(reference) == Key(v)))).Select(other => other.Key)) + ". Выберите актуальную карту." };
             }
-            files = files.Select(f => !f.IsReadable ? f : f with
+            var certainMaps = certain.Select(p => p.Key).ToHashSet();
+            var claimedPrograms = files.SelectMany(f => f.RequiredPrograms).Select(Key).ToHashSet();
+            var needsFolderPrograms = certain.Any(p => p.Value.HasUnnamedProgram);
+            var folderProgramsAmbiguous = needsFolderPrograms && (nativeNames.Length > 1 ||
+                files.Where(f => certainMaps.Contains(f.Name)).Select(f => f.Sha256).Distinct().Skip(1).Any());
+            if (folderProgramsAmbiguous) certainMaps.RemoveWhere(name => links[name].HasUnnamedProgram);
+            var namedPrograms = certainMaps.SelectMany(name => links[name].Programs).Select(Key).ToHashSet();
+            var useFolderPrograms = needsFolderPrograms && !folderProgramsAmbiguous;
+            files = files.Select(f =>
             {
-                Suggested = rule == Rule.Hans ? f.Length > 0 : f.Kind == ShopFileKind.Map ? certain.Any(p => p.Key == f.Name) : certain.Any(p => p.Value.Any(r => Key(r) == Key(f.Name))),
-                Ignored = f.Kind == ShopFileKind.Program ? foreignPrograms.Contains(Key(f.Name)) && !links.Values.Any(refs => refs.Any(r => Key(r) == Key(f.Name))) : f.Ignored,
-                Reason = rule == Rule.Hans ? "Комплект HansLaser в папке текущего проекта" :
-                    (f.Kind == ShopFileKind.Map ? certain.Any(p => p.Key == f.Name) : certain.Any(p => p.Value.Any(r => Key(r) == Key(f.Name)))) ?
-                    "Проект и ссылка УП совпали; формат соответствует станку" : f.Kind == ShopFileKind.Program && foreignPrograms.Contains(Key(f.Name)) &&
-                        !links.Values.Any(refs => refs.Any(r => Key(r) == Key(f.Name))) ? "УП другого проекта — пропускается" : f.Reason
+                if (!f.IsReadable) return f;
+                if (rule == Rule.Hans) return f with { Suggested = f.Length > 0, Reason = "Комплект HansLaser в папке текущего проекта" };
+                var key = Key(f.Name);
+                var foreignProgram = f.Kind == ShopFileKind.Program && foreignPrograms.Contains(key) && !claimedPrograms.Contains(key);
+                var named = f.Kind == ShopFileKind.Map ? certainMaps.Contains(f.Name) : namedPrograms.Contains(key);
+                var fromFolder = f.Kind == ShopFileKind.Program && useFolderPrograms && !foreignProgram && f.Length > 0;
+                return f with { Suggested = named || fromFolder, Ignored = f.Ignored || foreignProgram,
+                    Reason = named ? "Карта и УП относятся к текущему проекту" : fromFolder ? "УП из папки проекта: имя УП заполнено не на всех страницах карты" :
+                        foreignProgram ? "УП другого проекта — пропускается" : f.Reason };
             }).ToList();
-            if (rule == Rule.Waterjet) files = (await WorkflowWaterjetShopMaps.SelectAsync(project, files.ToArray(), token)).ToList();
-            var nativeNames = ShopFileSystem.Names(folder, Path.GetExtension(project.NativePath));
+            string? mapProblem = null;
+            if (rule == Rule.Waterjet)
+            {
+                var waterjet = await WorkflowWaterjetShopMaps.SelectAsync(project, files.ToArray(), token);
+                files = waterjet.Files.ToList();
+                mapProblem = waterjet.Problem;
+            }
             progress?.Report(new(WorkflowShopStage.Discovery, project.Name, Activity: "Сопоставляем карты и программы"));
             var hans = rule == Rule.Hans ? await WorkflowHansShopMaps.SelectAsync(project, files.ToArray(), nativeNames, word, hansCache ?? new(), token,
                 name => progress?.Report(new(WorkflowShopStage.Discovery, project.Name, name, Activity: "Проверяем принадлежность карт HansLaser"))) : null;
@@ -142,11 +174,12 @@ public static class WorkflowShopDiscovery
             var bending = hasBending ? await ShopFileSystem.TreeAsync(Path.Combine(folder, "ГИБКА"), token,
                 onFile: name => progress?.Report(new(WorkflowShopStage.Discovery, project.Name, "ГИБКА/" + name, Activity: "Проверяем файлы гибки"))) : null;
             var reviewReasons = new List<string>();
+            if (folderProgramsAmbiguous) reviewReasons.Add("В картах нет всех ссылок на УП, а в папке несколько рабочих проектов или разных карт. Проверьте комплект.");
             if (ambiguousFolder) reviewReasons.Add("В папке есть другой рабочий проект того же формата: " + string.Join(", ", otherNative) + ". Проверьте принадлежность УП и карт.");
             foreach (var file in files.Where(f => !f.Ignored && !f.Suggested).OrderByDescending(f => !f.IsReadable))
                 reviewReasons.Add($"«{file.Name}»: {file.Reason}");
             return new(project, destination, files.ToArray(), bending, rule == Rule.Unknown ?
-                "Для этого станка правило ещё не подтверждено. Автоматическая передача пока недоступна." : null)
+                "Для этого станка правило ещё не подтверждено. Автоматическая передача пока недоступна." : mapProblem)
             {
                 CandidateExtensions = extensions, NativeNames = nativeNames, Machine = machine, WordMatch = hans?.Match, NativeProof = hans?.NativeProof,
                 ReviewReason = reviewReasons.Count == 0 ? null : string.Join(Environment.NewLine, reviewReasons.Take(2)) +
@@ -183,20 +216,18 @@ public static class WorkflowShopDiscovery
         return new(DocumentKind.Pdf, null, [], pages);
     }
 
-    public static bool IsUnrelatedBlockPdf(string path, ShopTransferSelection selection, CancellationToken token) =>
-        selection.Project.Machine is { } machine && IsUnrelatedBlockPdf(path, selection.Project.Project, machine,
-            selection.Files.Where(file => file.Kind == ShopFileKind.Program).Select(file => file.Name), token);
-
-    public static bool IsUnrelatedBlockPdf(string path, CuttingProject project, WorkflowMachine machine, IEnumerable<string> programs,
+    public static bool IsUnrelatedShopPdf(string path, CuttingProject project, WorkflowMachine machine, IEnumerable<string> programs,
         CancellationToken token)
     {
-        if (MachineRule(machine) is not (Rule.Laser or Rule.Gas or Rule.Plasma))
+        var rule = MachineRule(machine);
+        if (rule is not (Rule.Laser or Rule.Gas or Rule.Plasma or Rule.Waterjet))
             return false;
         try
         {
             var document = ReadMap(path, token);
-            if (IsBankDetails(document) || IsUnrelatedBlockDocument(document)) return true;
-            return ForeignReferences(document, project) is { } references && !references.Select(Key).Intersect(programs.Select(Key)).Any();
+            if (IsScan(document)) return true;
+            return rule == Rule.Waterjet ? WorkflowWaterjetShopMaps.IsUnrelatedDocument(document) :
+                CanIgnoreBlockDocument(document, project, programs);
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
         {
@@ -204,20 +235,35 @@ public static class WorkflowShopDiscovery
         }
     }
 
-    internal static string[]? BlockReferences(SourceDocument document, CuttingProject project, Rule rule)
+    private static bool CanIgnoreBlockDocument(SourceDocument document, CuttingProject project, IEnumerable<string> programs) =>
+        IsBankDetails(document) || IsUnrelatedBlockDocument(document) ||
+        ForeignReferences(document, project) is { } references && !references.Select(Key).Intersect(programs.Select(Key)).Any();
+
+    internal static BlockMapLinks? BlockReferences(SourceDocument document, CuttingProject project, Rule rule)
     {
         var refs = new List<string>();
+        var unnamed = false;
+        var found = false;
+        var native = Key(Path.GetFileName(project.NativePath!));
+        var extension = rule == Rule.Laser ? ".cnc" : ".nc";
         foreach (var page in document.Pages)
         {
             var projectField = Field(page, "ПРОЕКТ", "ПРОЭКТ");
-            if (projectField.Length == 0 && refs.Count > 0 && IsBlockContinuation(page)) continue;
-            if (Key(projectField) != Key(Path.GetFileName(project.NativePath!))) return null;
-            var cnc = Field(page, "CNC"); if (string.IsNullOrWhiteSpace(cnc)) return null;
-            var extension = rule == Rule.Laser ? ".cnc" : ".nc";
-            if (!cnc.Trim().Trim('"').EndsWith(extension, StringComparison.OrdinalIgnoreCase)) return null;
-            refs.Add(cnc.Trim().Trim('"'));
+            if (projectField.Length == 0 && found && IsBlockContinuation(page)) continue;
+            if (Key(projectField) != native) return null;
+            found = true;
+            var cnc = BlockProgramReference(page);
+            if (cnc is null) { unnamed = true; continue; }
+            if (!cnc.EndsWith(extension, StringComparison.OrdinalIgnoreCase)) return null;
+            refs.Add(cnc);
         }
-        return refs.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return found ? new(refs.DistinctBy(Key).ToArray(), unnamed) : null;
+    }
+
+    internal static string? BlockProgramReference(PdfPage page)
+    {
+        var name = Field(page, "CNC").Trim().Trim('"').Trim();
+        return name.Length == 0 || name.Trim('*').Equals("not saved", StringComparison.OrdinalIgnoreCase) ? null : name;
     }
 
     internal static string[]? ForeignReferences(SourceDocument document, CuttingProject project)
@@ -226,11 +272,12 @@ public static class WorkflowShopDiscovery
         var refs = new List<string>(); string? foreignProject = null;
         foreach (var page in document.Pages)
         {
-            var name = Key(Field(page, "ПРОЕКТ", "ПРОЭКТ")); var cnc = Field(page, "CNC");
-            if (name.Length == 0 && refs.Count > 0 && IsBlockContinuation(page)) continue;
+            var name = Key(Field(page, "ПРОЕКТ", "ПРОЭКТ")); var cnc = BlockProgramReference(page);
+            if (name.Length == 0 && foreignProject is not null && IsBlockContinuation(page)) continue;
             if (!name.EndsWith(".RCAM", StringComparison.Ordinal) || name == Key(Path.GetFileName(project.NativePath!)) ||
-                string.IsNullOrWhiteSpace(cnc) || foreignProject is not null && foreignProject != name) return null;
-            foreignProject = name; refs.Add(cnc.Trim().Trim('"'));
+                foreignProject is not null && foreignProject != name) return null;
+            foreignProject = name;
+            if (cnc is not null) refs.Add(cnc);
         }
         return refs.ToArray();
     }
@@ -243,10 +290,12 @@ public static class WorkflowShopDiscovery
             Regex.IsMatch(text, @"РЕКВИЗИТЫ|РАСЧ[ЕЁ]ТНЫЙ\s+СЧ[ЕЁ]Т");
     }
 
-    internal static bool IsUnrelatedBlockDocument(SourceDocument document) => document.Pages.Count > 0 &&
-        document.Pages.All(p => p.Words.Any(w => !string.IsNullOrWhiteSpace(w.Text)) &&
-            string.IsNullOrWhiteSpace(Field(p, "ПРОЕКТ", "ПРОЭКТ")) && string.IsNullOrWhiteSpace(Field(p, "CNC")) &&
+    internal static bool IsUnrelatedBlockDocument(SourceDocument document) => document.Pages.Count > 0 && !IsScan(document) &&
+        document.Pages.All(p => string.IsNullOrWhiteSpace(Field(p, "ПРОЕКТ", "ПРОЭКТ")) && string.IsNullOrWhiteSpace(Field(p, "CNC")) &&
             !p.Words.Any(w => Key(w.Text).Contains(".RCAM", StringComparison.Ordinal) || Key(w.Text).Contains(".CNC", StringComparison.Ordinal) || Key(w.Text).Contains(".NC", StringComparison.Ordinal)));
+
+    internal static bool IsScan(SourceDocument document) => document.Pages.Count > 0 &&
+        document.Pages.All(page => page.Words.All(word => string.IsNullOrWhiteSpace(word.Text)));
 
     // Read the labelled row in its coordinate column, stopping at the next header label.
     // Flattening the complete page mixes project names with CNC names in BLOK reports.

@@ -35,7 +35,7 @@
                     <TextBlock Text="{Binding Detail}" FontSize="12" Classes="muted" TextWrapping="Wrap" />
                   </StackPanel>
                 </CheckBox>
-                <Button Grid.Column="2" Content="Открыть" Click="OnOpenFile" IsEnabled="{Binding CanSelect}" Classes="command" VerticalAlignment="Center" ToolTip.Tip="{Binding File.SourcePath}" />
+                <Button Grid.Column="2" Content="Открыть" Click="OnOpenFile" IsEnabled="{Binding File.IsReadable}" Classes="command" VerticalAlignment="Center" ToolTip.Tip="{Binding File.SourcePath}" />
               </Grid>
             </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
             </StackPanel>

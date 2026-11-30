@@ -152,10 +152,19 @@ public partial class WorkflowViewModel
             if (remote is not null) return await remote.OpenShopPublicationAsync(order, owner, token);
             return WorkflowShopPublicationLock.Acquire(source.FilePath, source.DatabaseId!.Value, order.Id, owner);
         }, token);
+        async Task<WorkflowOfficeShopSnapshot> PrepareOfficeSources(WorkflowOfficeShopFile[]? approved,
+            IProgress<WorkflowShopProgress> progress, CancellationToken token)
+        {
+            var sources = await remote!.PrepareShopSourcesAsync(order, snapshot, copiesRoot, progress, token, approved);
+            if (sources.CalculationReviewProjectId is { } projectId && !_cuttingTaskDetached &&
+                ReferenceEquals(source, _store) && CurrentOrder?.Id == order.Id && !HasCalculationNotice)
+                SetCalculationNotice("Рабочая спецификация отличается от сохранённой или недоступна. При необходимости пересчитайте заявку.",
+                    CalculationTarget.Recalculate, projectId);
+            return sources;
+        }
         return new(root, sourceId, order, snapshot, Validate, CopyText, Transferred, Record, _wordMapEditor, RecordProjects, mapBundle)
         {
-            PrepareOfficeSources = remote is null ? null :
-                (approved, progress, token) => remote.PrepareShopSourcesAsync(order, snapshot, copiesRoot, progress, token, approved),
+            PrepareOfficeSources = remote is null ? null : PrepareOfficeSources,
             OpenPublication = remote is not null || source.DatabaseId is not null ? OpenPublication : null
         };
     }
