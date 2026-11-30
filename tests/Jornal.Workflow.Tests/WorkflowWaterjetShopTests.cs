@@ -3,6 +3,7 @@ using Jornal.Parsing.Documents;
 using Jornal.Workflow.Core;
 using Jornal.Workflow.Desktop;
 using Jornal.Workflow.Infrastructure;
+using PdfSharp.Drawing;
 using UglyToad.PdfPig.Core;
 using UglyToad.PdfPig.Fonts.Standard14Fonts;
 using UglyToad.PdfPig.Writer;
@@ -65,7 +66,11 @@ public sealed class WorkflowWaterjetShopTests
         var map = Map(calculation ? "sheet_ce.pdf" : "any.pdf"); var document = calculation ? Ce() : Pp();
         document = document with { Pages = document.Pages.Select(p => p with
             { Words = p.Words.Select(w => w with { Bottom = w.Bottom - 420, Top = w.Top - 420 }).ToArray() }).ToArray() };
-        Assert.All(Select([Up(), map], (map, document)), f => Assert.True(f.Suggested));
+        var files = Select([Up(), map], (map, document));
+        if (calculation)
+            Assert.True(files.Single(f => f.Kind == ShopFileKind.Map).Ignored);
+        else
+            Assert.All(files, f => Assert.True(f.Suggested));
     }
 
     [Fact]
@@ -78,11 +83,35 @@ public sealed class WorkflowWaterjetShopTests
 
     [Theory]
     [InlineData(false)] [InlineData(true)]
-    public void CeLayoutCanBeTheOnlyMapWhenProjectAndExternalPairAgree(bool russian)
+    public void CeLayoutRemainsASpecificationEvenIfItMatchesTheProjectAndProgram(bool russian)
     {
         var up = Up("job.NC"); var map = Map("job_ce.pdf");
-        var files = Select([up, map], (map, Ce(russian: russian))); Assert.All(files, f => Assert.True(f.Suggested));
+        var files = Select([up, map], (map, Ce(russian: russian))); Assert.All(files, f => Assert.False(f.Suggested));
+        Assert.True(files.Single(f => f.Kind == ShopFileKind.Map).Ignored);
         Assert.All(Select([Up("renamed-without-link.NC"), map], (map, Ce(russian: russian))), f => Assert.False(f.Suggested));
+    }
+
+    [Fact]
+    public async Task UnrelatedScanDoesNotHideMissingPostprocessorMap()
+    {
+        using var f = new MapSigningFixture("ГАР");
+        File.WriteAllText(Path.Combine(f.Root, "Лист.NC"), "УП");
+        MapSigningFixture.CreateScan(Path.Combine(f.Root, "Чертёж.pdf"));
+        using (var pdf = new PdfSharp.Pdf.PdfDocument())
+        {
+            using (var graphics = XGraphics.FromPdfPage(pdf.AddPage()))
+            {
+                var font = WorkflowPdfFont.Create(10);
+                graphics.DrawString("Drawing file: " + Path.GetFileName(f.Project.NativePath), font, XBrushes.Black, new XPoint(50, 50));
+                graphics.DrawString("Cutting length: 1000 mm", font, XBrushes.Black, new XPoint(50, 70));
+                graphics.DrawString("Thickness: 4 mm", font, XBrushes.Black, new XPoint(50, 90));
+            }
+            pdf.Save(Path.Combine(f.Root, "Расчёт_ce.pdf"));
+        }
+
+        var plan = Assert.Single(await WorkflowShopDiscovery.DiscoverAsync(f.Root + "-shop", f.Order, f.Book, Token));
+        Assert.Contains("PDF-карту постпроцессора", plan.Problem);
+        Assert.DoesNotContain(plan.Files, file => file.Suggested);
     }
 
     [Fact]
@@ -117,13 +146,18 @@ public sealed class WorkflowWaterjetShopTests
     }
 
     [Fact]
-    public void OnePdfCanCoverMultipleProgramsAndUnknownScannedPdfStillNeedsReview()
+    public void ScannedPdfIsExcludedEvenIfItsNameMatchesTheProject()
     {
         var a = Up("a.NC"); var b = Up("b.NC"); var map = Map();
         var document = Pp("a.NC", extra: [Page(("Files", ""), ("CNC file", "b.NC"), ("Drawing", "job.dig"), ("Sheet size", "1 x 2"), ("Tool setup", ""))]);
         Assert.All(Select([a, b, map], (map, document)), f => Assert.True(f.Suggested));
         var scan = Map("scan.pdf"); var files = Select([a, map, scan], (map, Pp("a.NC")), (scan, new(DocumentKind.Pdf, null, [], [Page()])));
-        Assert.True(new ShopProjectFiles(Project, "target", files, null, null).NeedsReview);
+        Assert.False(new ShopProjectFiles(Project, "target", files, null, null).NeedsReview);
+        Assert.True(files.Single(f => f.Name == scan.Name).Ignored);
+        var namedScan = Map("job_pp.pdf");
+        var named = Select([a, map, namedScan], (map, Pp("a.NC")), (namedScan, new(DocumentKind.Pdf, null, [], [Page()])));
+        Assert.False(new ShopProjectFiles(Project, "target", named, null, null).NeedsReview);
+        Assert.True(Assert.Single(named, f => f.Name == namedScan.Name).Ignored);
     }
 
     [Fact]

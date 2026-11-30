@@ -1,5 +1,4 @@
 using Jornal.Parsing.Documents;
-using Jornal.Parsing.Specifications;
 using Jornal.Workflow.Core;
 using Jornal.Workflow.Infrastructure;
 
@@ -110,7 +109,9 @@ public partial class WorkflowViewModel
             var scopes = await Task.Run(async () =>
             {
             var result = new List<(CuttingProject Project, ReportFileSnapshot[] Files, string State, bool RetryRequired)>();
-                var profiles = new Dictionary<string, Dictionary<string, (ReportFileSnapshot[] Files, string State)>>(StringComparer.Ordinal);
+                var profiles = new Dictionary<string, Dictionary<string, (ReportFileSnapshot[] Files, string State, List<(string Path, bool HasNoReportFormat)> RejectedPdfs)>>(StringComparer.Ordinal);
+                static string IncompleteReport(string path) =>
+                    $"Часть отчётов недоступна или не распознана: «{Path.GetFileName(path)}». Закройте файл или завершите сохранение в CAM и повторите расчёт.";
                 long totalBytes = 0;
                 foreach (var project in order.ActiveProjects.Where(p => order.Items.Any(i => i.Id == p.ItemId && i.IsIncluded) &&
                     (order.Items.Any(i => i.CurrentProjectId == p.Id) || !calculation &&
@@ -150,6 +151,7 @@ public partial class WorkflowViewModel
                     if (!folders.TryGetValue(folder, out var scanned))
                     {
                         var files = new List<ReportFileSnapshot>(); var state = "Отчётов пока нет";
+                        var rejectedPdfs = new List<(string Path, bool HasNoReportFormat)>();
                         try
                         {
                             var candidates = WorkflowReportFiles.ListReports(folder, project.ImportProfile)
@@ -166,18 +168,20 @@ public partial class WorkflowViewModel
                                     if (await WorkflowReportFiles.ReadAsync(candidate, token) is { } file)
                                     { files.Add(file); totalBytes += file.Bytes.LongLength; }
                                 }
-                                catch (DocumentRejectedException ex) when (project.ImportProfile == WaterjetPdfSpecificationParser.Profile &&
-                                    ex.Reason == DocumentRejection.UnrecognizedSpecification &&
-                                    !Path.GetFileNameWithoutExtension(path).EndsWith("_ce", StringComparison.OrdinalIgnoreCase))
-                                { /* A readable drawing without a specification layout is not a candidate. */ }
                                 catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
-                                { state = $"Часть отчётов недоступна или не распознана: «{Path.GetFileName(path)}». Закройте файл или завершите сохранение в CAM и повторите расчёт."; }
+                                {
+                                    if (ex is not DocumentRejectedException { Reason: DocumentRejection.AmbiguousSpecification } &&
+                                        Path.GetExtension(path).Equals(".pdf", StringComparison.OrdinalIgnoreCase))
+                                        rejectedPdfs.Add((path, ex is DocumentRejectedException
+                                            { Reason: DocumentRejection.UnrecognizedSpecification or DocumentRejection.MissingTextLayer }));
+                                    else state = IncompleteReport(path);
+                                }
                             }
                             if (files.Count > 0 && state == "Отчётов пока нет") state = "Не найден отчёт с именем этого проекта в заголовке";
                         }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                         { state = "Папка проекта недоступна"; }
-                        scanned = (files.ToArray(), state); folders.Add(folder, scanned);
+                        scanned = (files.ToArray(), state, rejectedPdfs); folders.Add(folder, scanned);
                     }
                     var preferred = existing?.Current.SourcePath ?? previous?.Candidates.SingleOrDefault(c => c.Project.Id == project.Id)?.Snapshot?.SourcePath;
                     if (remote is not null && preferred is not null)
@@ -187,13 +191,18 @@ public partial class WorkflowViewModel
                             snapshot.Machines.Single(m => m.Id == project.MachineId)))
                         .OrderByDescending(file => preferred is not null && pathComparer.Equals(preferred, file.SourcePath))
                         .GroupBy(file => file.Sha256).Select(group => group.First()).ToArray();
+                    var projectStem = project.NativePath is { } native
+                        ? Path.GetFileNameWithoutExtension(WorkflowOfficeProjectPaths.FileName(native)) : "";
+                    var pdfProblem = scanned.RejectedPdfs.FirstOrDefault(pdf => pathComparer.Equals(preferred, pdf.Path) ||
+                        !pdf.HasNoReportFormat && (matched.Length == 0 || projectStem.Length > 0 &&
+                            Path.GetFileNameWithoutExtension(pdf.Path).Contains(projectStem, StringComparison.OrdinalIgnoreCase))).Path;
                     var unavailableName = preferred is { } preferredPath && unavailable.Contains(Path.GetFileName(preferredPath), StringComparer.OrdinalIgnoreCase)
                         ? Path.GetFileName(preferredPath) : matched.Length == 0 ? unavailable.FirstOrDefault() : null;
                     if (unavailableName is not null)
                         result.Add((project, [], $"Спецификация «{unavailableName}» недоступна в офисной папке. Повторите расчёт после сохранения файла.", true));
                     else if (calculation && preferred is not null && matched.FirstOrDefault(file => pathComparer.Equals(preferred, file.SourcePath)) is { } bound)
                         result.Add((project, [bound], "", false));
-                    else result.Add((project, matched, scanned.State, false));
+                    else result.Add((project, matched, pdfProblem is null ? scanned.State : IncompleteReport(pdfProblem), false));
                 }
                 return result;
             }, token);

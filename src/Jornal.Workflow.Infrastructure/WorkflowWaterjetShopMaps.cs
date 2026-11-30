@@ -1,5 +1,4 @@
 using Jornal.Parsing.Documents;
-using Jornal.Parsing.Specifications;
 using Jornal.Workflow.Core;
 
 namespace Jornal.Workflow.Infrastructure;
@@ -8,12 +7,12 @@ namespace Jornal.Workflow.Infrastructure;
 // the document structure and its Drawing file have identified the current project.
 internal static class WorkflowWaterjetShopMaps
 {
-    internal enum Kind { Unknown, Postprocessor, Calculation, Unrelated }
+    internal enum Kind { Unknown, Postprocessor, Calculation, Unrelated, Scan }
     internal sealed record Header(Kind Type, string[] Drawings, string[] Programs, bool InvalidFields);
     internal sealed record Map(ShopFile File, Kind Type, string[] Drawings, string[] Programs, bool InvalidFields = false);
     private sealed record Link(Map Map, ShopFile[] Programs);
 
-    internal static async Task<ShopFile[]> SelectAsync(CuttingProject project, ShopFile[] files, CancellationToken token)
+    internal static async Task<(ShopFile[] Files, string? Problem)> SelectAsync(CuttingProject project, ShopFile[] files, CancellationToken token)
     {
         var maps = new List<Map>();
         foreach (var file in files.Where(f => f.IsReadable && f.Kind == ShopFileKind.Map))
@@ -29,11 +28,17 @@ internal static class WorkflowWaterjetShopMaps
             catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
             { maps.Add(new(file with { Reason = "Не удалось подтвердить PDF AWJC; проверьте вручную" }, Kind.Unknown, [], [])); }
         }
-        return Select(project, files, maps);
+        var selected = Select(project, files, maps);
+        var native = WorkflowShopDiscovery.Key(Path.GetFileName(project.NativePath!));
+        var calculationOnly = maps.Any(m => m.Type == Kind.Calculation && m.Drawings.Any(d => WorkflowShopDiscovery.Key(d) == native)) &&
+            !selected.Any(f => f.Kind == ShopFileKind.Map && !f.Ignored);
+        return (selected, calculationOnly ? "В папке есть спецификация AWJC. Сохраните PDF-карту постпроцессора рядом с УП и обновите подбор." : null);
     }
 
     internal static Map Analyze(ShopFile file, SourceDocument document, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
+        if (WorkflowShopDiscovery.IsScan(document)) return new(file, Kind.Scan, [], []);
         var drawings = new List<string>(); var programs = new List<string>(); var kinds = new HashSet<Kind>(); var invalid = false;
         foreach (var page in document.Pages)
         {
@@ -43,7 +48,7 @@ internal static class WorkflowWaterjetShopMaps
             drawings.AddRange(header.Drawings); programs.AddRange(header.Programs);
         }
         var kind = kinds.Count == 1 ? kinds.Single() : Kind.Unknown;
-        if (kinds.Count == 0 && IsUnrelated(document, token)) kind = Kind.Unrelated;
+        if (kinds.Count == 0 && HasTextWithoutAwjcReferences(document)) kind = Kind.Unrelated;
         return new(file, kind, drawings.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), programs.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), invalid);
     }
 
@@ -68,10 +73,14 @@ internal static class WorkflowWaterjetShopMaps
         var native = WorkflowShopDiscovery.Key(Path.GetFileName(project.NativePath!));
         var programs = files.Where(f => f.Kind == ShopFileKind.Program && f.Length > 0).ToArray();
         var current = new List<Link>(); var ignored = new Dictionary<string, string>(); var foreign = new HashSet<string>();
-        var calculations = new List<Map>();
         foreach (var map in maps)
         {
-            if (map.Type == Kind.Unrelated) { ignored[map.File.Name] = "Документ другого типа — пропускается"; continue; }
+            if (map.Type is Kind.Unrelated or Kind.Scan)
+            {
+                ignored[map.File.Name] = map.Type == Kind.Scan ? "PDF без текстового слоя — пропускается" : "Документ другого типа — пропускается";
+                continue;
+            }
+            if (map.Type == Kind.Calculation) ignored[map.File.Name] = "Спецификация AWJC; в цех нужна PDF-карта постпроцессора";
             if (map.Type == Kind.Unknown || map.InvalidFields || map.Drawings.Length == 0) continue;
             var drawingKeys = map.Drawings.Select(WorkflowShopDiscovery.Key).Distinct().ToArray();
             if (drawingKeys.Length != 1) continue; // Mixed projects in one PDF require review.
@@ -82,33 +91,24 @@ internal static class WorkflowWaterjetShopMaps
                 if (linked is not null) foreach (var program in linked) foreign.Add(program.Name);
                 continue;
             }
-            if (map.Type == Kind.Calculation) calculations.Add(map);
-            if (linked is not null) current.Add(new(map, linked));
+            if (map.Type == Kind.Postprocessor && linked is not null) current.Add(new(map, linked));
         }
-        var pp = current.Where(l => l.Map.Type == Kind.Postprocessor).ToArray();
         var possibleCurrentPrograms = current.SelectMany(l => l.Programs).Select(p => p.Name).ToHashSet();
-        var ppPrograms = pp.SelectMany(l => l.Programs).Select(f => f.Name).ToHashSet();
-        var candidates = pp.ToList();
-        foreach (var map in calculations)
-        {
-            var ce = current.SingleOrDefault(l => l.Map == map);
-            if (pp.Length > 0 && (ce is not null && ce.Programs.All(p => ppPrograms.Contains(p.Name)) ||
-                programs.Where(p => !foreign.Contains(p.Name) || possibleCurrentPrograms.Contains(p.Name)).All(p => ppPrograms.Contains(p.Name))))
-                ignored[map.File.Name] = "Расчётный отчёт: УП проекта уже покрыты картами постпроцессора";
-            else if (ce is not null) candidates.Add(ce); // A linked CE with layout can be the only map in an older job.
-        }
-        var conflicts = candidates.SelectMany(l => l.Programs.Select(p => (Program: p.Name, Hash: l.Map.File.Sha256)))
+        var conflicts = current.SelectMany(l => l.Programs.Select(p => (Program: p.Name, Hash: l.Map.File.Sha256)))
             .GroupBy(p => p.Program).Where(g => g.Select(p => p.Hash).Distinct().Count() > 1).Select(g => g.Key).ToHashSet();
-        var certain = candidates.Where(l => !l.Programs.Any(p => conflicts.Contains(p.Name))).ToArray();
+        var certain = current.Where(l => !l.Programs.Any(p => conflicts.Contains(p.Name))).ToArray();
         var selectedMaps = certain.Select(l => l.Map.File.Name).ToHashSet();
+        var requiredPrograms = current.ToDictionary(l => l.Map.File.Name, l => l.Map.Programs
+            .Where(name => l.Programs.Any(program => WorkflowShopDiscovery.Key(program.Name) == WorkflowShopDiscovery.Key(name))).ToArray());
         var selectedPrograms = certain.SelectMany(l => l.Programs).Select(p => p.Name).ToHashSet();
+        var parsedMaps = maps.ToDictionary(m => m.File.Name);
         return files.Select(file =>
         {
             if (!file.IsReadable) return file;
             var selected = file.Kind == ShopFileKind.Map ? selectedMaps.Contains(file.Name) : selectedPrograms.Contains(file.Name);
             var excluded = ignored.TryGetValue(file.Name, out var reason) || file.Kind == ShopFileKind.Program && foreign.Contains(file.Name) && !possibleCurrentPrograms.Contains(file.Name);
-            var parsed = maps.SingleOrDefault(m => m.File.Name == file.Name);
-            return file with { Suggested = selected, Ignored = !selected && excluded,
+            var parsed = parsedMaps.GetValueOrDefault(file.Name);
+            return file with { Suggested = selected, Ignored = !selected && excluded, RequiredPrograms = requiredPrograms.GetValueOrDefault(file.Name) ?? [],
                 Reason = selected ? "Карта AWJC связана с текущим проектом и УП" : excluded ? reason ?? "УП другого проекта — пропускается" : parsed?.File.Reason ?? file.Reason };
         }).ToArray();
     }
@@ -162,13 +162,12 @@ internal static class WorkflowWaterjetShopMaps
         return (values.ToArray(), invalid);
     }
 
-    private static bool IsUnrelated(SourceDocument document, CancellationToken token)
+    internal static bool IsUnrelatedDocument(SourceDocument document) =>
+        HasTextWithoutAwjcReferences(document) && !document.Pages.Any(page => AnalyzeHeader(page) is not null);
+
+    private static bool HasTextWithoutAwjcReferences(SourceDocument document)
     {
         var text = Compact(string.Join(" ", document.Pages.SelectMany(p => p.Words).Select(w => w.Text)));
-        if (text.Contains("CNC", StringComparison.Ordinal) || text.Contains(".DIG", StringComparison.Ordinal)) return false;
-        if (WorkflowShopDiscovery.IsBankDetails(document)) return true;
-        if (text.Contains(".DSP", StringComparison.Ordinal) && new HansPdfSpecificationParser().Parse(document, token).IsRecognized) return true;
-        return text.Contains("МАСШТАБ", StringComparison.Ordinal) && text.Contains("РАЗРАБ", StringComparison.Ordinal) &&
-            text.Contains("ПРОВ", StringComparison.Ordinal) && text.Contains("ЛИСТ", StringComparison.Ordinal);
+        return text.Length > 0 && !text.Contains("CNC", StringComparison.Ordinal) && !text.Contains(".DIG", StringComparison.Ordinal);
     }
 }

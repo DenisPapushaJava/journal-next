@@ -28,7 +28,7 @@ internal sealed class WorkflowOfficeShopCalculationRequiredException(Guid projec
 }
 
 internal sealed record WorkflowOfficeShopSnapshot(string Folder, WorkflowOrder Order, Func<ShopTransferSelection, CancellationToken, Task> ValidateProject,
-    IReadOnlyDictionary<Guid, string[]> UnavailableFiles)
+    IReadOnlyDictionary<Guid, string[]> UnavailableFiles, Guid? CalculationReviewProjectId)
 {
     internal Task DeleteAsync() => DeleteAsync(Folder);
 
@@ -127,9 +127,11 @@ internal sealed partial class WorkflowOfficeStorageClient
             var officePdfChecks = new Dictionary<(Guid ProjectId, string Path), OfficePdfCheck>();
             var approvals = approved?.ToLookup(file => file.ProjectId);
             var afterUpload = false;
+            Guid? calculationReview = null;
             while (true)
             {
                 sources.Clear();
+                calculationReview = null;
                 var pending = new List<WorkflowOfficeShopFile>();
                 foreach (var item in order.Items.Where(i => i.IsIncluded).OrderBy(i => i.Number))
                 {
@@ -142,19 +144,20 @@ internal sealed partial class WorkflowOfficeStorageClient
                     var machine = workspace.Machines.Single(m => m.Id == project.MachineId);
                     progress.Report(new(WorkflowShopStage.Discovery, project.Name, Activity: "Проверяем офисные файлы"));
                     var manifest = await ReadShopManifestAsync(order, project.Id, token);
+                    if (calculation.Report is { } accepted && (calculation.SourcePath is not { } report ||
+                        !manifest.Files.Any(f => f.Path.Equals(WorkflowOfficeProjectPaths.FileName(report), StringComparison.OrdinalIgnoreCase) &&
+                            f.Sha256.Equals(accepted.Sha256, StringComparison.OrdinalIgnoreCase))))
+                        calculationReview ??= project.Id;
+                    manifest = FilterShopManifest(manifest, project, machine, calculation);
                     var expected = approvals?[project.Id].ToDictionary(file => file.Path, StringComparer.OrdinalIgnoreCase);
-                    var changes = await ReadPendingShopFilesAsync(order.Id, project, machine, calculation, copiesRoot, manifest, officePdfChecks, token,
-                        expected, afterUpload);
+                    var (changes, homeReportChanged) = await ReadPendingShopFilesAsync(order.Id, project, machine, calculation, copiesRoot, manifest, officePdfChecks, token,
+                        expected, afterUpload, checkReport: calculationReview is null);
+                    if (homeReportChanged) calculationReview ??= project.Id;
                     if (changes.FirstOrDefault(file => file.OfficeHash != file.BaselineHash) is { } conflict)
                         throw new WorkflowOfficeShopReviewRequiredException(new([], conflict));
                     pending.AddRange(changes);
                     if (!manifest.Files.Any(f => f.Path.Equals(WorkflowOfficeProjectPaths.FileName(native), StringComparison.OrdinalIgnoreCase)))
                         throw new WorkflowValidationException($"Рабочий файл проекта «{project.Name}» не найден на сервере.");
-                    if (calculation.Report is { } accepted && (calculation.SourcePath is not { } report ||
-                        !manifest.Files.Any(f => f.Path.Equals(WorkflowOfficeProjectPaths.FileName(report), StringComparison.OrdinalIgnoreCase) &&
-                            f.Sha256.Equals(accepted.Sha256, StringComparison.OrdinalIgnoreCase))))
-                        throw new WorkflowOfficeShopCalculationRequiredException(project.Id,
-                            $"Спецификация проекта «{project.Name}» изменилась или недоступна. Обновите расчёт перед передачей.");
                     sources.Add(project.Id, (index, project, machine, calculation, manifest));
                 }
                 if (pending.Count == 0) break;
@@ -176,7 +179,8 @@ internal sealed partial class WorkflowOfficeStorageClient
             {
                 var projectId = selection.Project.Project.Id;
                 var source = sources[projectId];
-                var current = await ReadShopManifestAsync(order, projectId, cancellation, requireLease: true);
+                var current = FilterShopManifest(await ReadShopManifestAsync(order, projectId, cancellation, requireLease: true),
+                    source.Project, source.Machine, source.Calculation);
                 WorkflowValidationException Changed(string? file = null) =>
                     new(file is null ? $"Состав папок проекта «{source.Project.Name}» изменился в офисе. Обновите подбор." :
                         $"В офисе изменился файл «{file}» проекта «{source.Project.Name}». Обновите подбор.");
@@ -194,8 +198,7 @@ internal sealed partial class WorkflowOfficeStorageClient
                     !name.Equals(report, StringComparison.OrdinalIgnoreCase) && !selected.Contains(name);
 
                 foreach (var file in current.Files.Where(file => !previous.ContainsKey(file.Path)))
-                    if (!selection.Reviewed || !unavailable.Contains(file.Path) || !MayIgnorePdf(file.Path) ||
-                        !await IsUnrelatedAsync(file))
+                    if (!MayIgnorePdf(file.Path) || !await IsUnrelatedAsync(file))
                         throw Changed(file.Path);
                 foreach (var file in unavailable)
                     if (!stillUnavailable.Contains(file) && !latest.ContainsKey(file) && (!selection.Reviewed || !MayIgnorePdf(file)))
@@ -209,7 +212,7 @@ internal sealed partial class WorkflowOfficeStorageClient
                         replacement is not null && !await IsUnrelatedAsync(replacement))
                         throw Changed(file.Path);
                 }
-                var newChanges = await ReadPendingShopFilesAsync(order.Id, source.Project, source.Machine, source.Calculation, copiesRoot, current,
+                var (newChanges, _) = await ReadPendingShopFilesAsync(order.Id, source.Project, source.Machine, source.Calculation, copiesRoot, current,
                     officePdfChecks, cancellation);
                 if (newChanges.FirstOrDefault() is { } edit)
                     throw new WorkflowValidationException($"Файл «{edit.Path}» проекта «{edit.ProjectName}» изменился дома. Обновите подбор перед передачей.");
@@ -224,7 +227,8 @@ internal sealed partial class WorkflowOfficeStorageClient
                     try
                     {
                         await DownloadFileAsync(ProjectRoute(order.Id, projectId), file, checkPath, cancellation);
-                        var unrelated = WorkflowShopDiscovery.IsUnrelatedBlockPdf(checkPath, selection, cancellation);
+                        var unrelated = WorkflowShopDiscovery.IsUnrelatedShopPdf(checkPath, selection.Project.Project, source.Machine,
+                            selection.Files.Where(candidate => candidate.Kind == ShopFileKind.Program).Select(candidate => candidate.Name), cancellation);
                         if (selection.InputKey is { } inputKey) pdfChecks[key] = (file.Sha256, inputKey, unrelated);
                         return unrelated;
                     }
@@ -234,19 +238,15 @@ internal sealed partial class WorkflowOfficeStorageClient
 
             try
             {
-                foreach (var (index, project, machine, calculation, manifest) in sources.Values)
+                foreach (var (index, project, _, _, manifest) in sources.Values)
                 {
                     var nativeName = WorkflowOfficeProjectPaths.FileName(project.NativePath!);
                     var workingFile = manifest.Files.Single(f => f.Path.Equals(nativeName, StringComparison.OrdinalIgnoreCase));
                     var stage = Directory.CreateDirectory(Path.Combine(folder, project.Id.ToString("N"))).FullName;
                     var route = ProjectRoute(order.Id, project.Id);
-                    var needed = WorkflowOfficeProjectPaths.ShopSourceFilter(project, machine, calculation, includeAcceptedReport: false);
                     foreach (var directory in manifest.Directories) Directory.CreateDirectory(Child(stage, directory));
                     foreach (var file in manifest.Files)
                     {
-                        // The saved report is checked by hash. The cutter needs only working files,
-                        // maps, programs and the bending subtree in the temporary source folder.
-                        if (!needed(file.Path)) continue;
                         progress.Report(new(WorkflowShopStage.Discovery, project.Name, file.Path, Activity: "Скачиваем файлы для комплекта"));
                         var destination = Child(stage, file.Path);
                         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
@@ -256,7 +256,7 @@ internal sealed partial class WorkflowOfficeStorageClient
                 }
                 return new WorkflowOfficeShopSnapshot(folder, order with { Projects = projects }, ValidateProject,
                     sources.Where(pair => pair.Value.Manifest.UnavailableFiles is { Length: > 0 })
-                        .ToDictionary(pair => pair.Key, pair => pair.Value.Manifest.UnavailableFiles!));
+                        .ToDictionary(pair => pair.Key, pair => pair.Value.Manifest.UnavailableFiles!), calculationReview);
             }
             catch
             {
@@ -276,10 +276,17 @@ internal sealed partial class WorkflowOfficeStorageClient
         return manifest;
     }
 
-    private async Task<WorkflowOfficeShopFile[]> ReadPendingShopFilesAsync(Guid orderId, CuttingProject project, WorkflowMachine machine,
+    private static ProjectManifest FilterShopManifest(ProjectManifest manifest, CuttingProject project, WorkflowMachine machine, SpecificationState calculation)
+    {
+        var includes = WorkflowOfficeProjectPaths.ShopSourceFilter(project, machine, calculation, includeAcceptedReport: false);
+        return manifest with { Files = manifest.Files.Where(file => includes(file.Path)).ToArray(),
+            UnavailableFiles = manifest.UnavailableFiles?.Where(name => includes(name)).ToArray() };
+    }
+
+    private async Task<(WorkflowOfficeShopFile[] Files, bool ReportChanged)> ReadPendingShopFilesAsync(Guid orderId, CuttingProject project, WorkflowMachine machine,
         SpecificationState calculation, string? copiesRoot, ProjectManifest office, Dictionary<(Guid ProjectId, string Path), OfficePdfCheck> officePdfChecks,
         CancellationToken token,
-        IReadOnlyDictionary<string, WorkflowOfficeShopFile>? expected = null, bool afterUpload = false)
+        IReadOnlyDictionary<string, WorkflowOfficeShopFile>? expected = null, bool afterUpload = false, bool checkReport = false)
     {
         await _files.WaitAsync(token);
         try
@@ -288,14 +295,32 @@ internal sealed partial class WorkflowOfficeStorageClient
             var (folder, _, hasCopy) = ResolveCopyFolder(original, copiesRoot, project.NativePath);
             if (!hasCopy && expected is { Count: > 0 })
                 throw new WorkflowValidationException($"Локальная копия проекта «{project.Name}» недоступна. Обновите подбор.");
-            if (!hasCopy) return [];
+            if (!hasCopy) return ([], false);
             using var lease = LockCopy(original);
             var baseline = await ReadBaselineAsync(folder, token);
             var remote = office.Files.ToDictionary(file => file.Path, StringComparer.OrdinalIgnoreCase);
-            var relevant = WorkflowOfficeProjectPaths.ShopSourceFilter(project, machine, calculation);
+            var relevant = WorkflowOfficeProjectPaths.ShopSourceFilter(project, machine, calculation, includeAcceptedReport: false);
+            var report = calculation.SourcePath is { } path ? WorkflowOfficeProjectPaths.FileName(path) : null;
             var local = IndexWorkingFiles(folder, token, relevant);
             var unavailable = (office.UnavailableFiles ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var report = calculation.SourcePath is { } path ? WorkflowOfficeProjectPaths.FileName(path) : null;
+            var reportChanged = false;
+            if (checkReport && report is not null && !relevant(report) && calculation.Report is { } accepted)
+            {
+                try
+                {
+                    var localReport = Child(folder, report);
+                    if (File.Exists(localReport))
+                    {
+                        var hash = (await WorkflowOfficeProjectPaths.FingerprintAsync(localReport, token)).Hash;
+                        reportChanged = !hash.Equals(accepted.Sha256, StringComparison.OrdinalIgnoreCase) &&
+                            !hash.Equals(baseline.GetValueOrDefault(report), StringComparison.OrdinalIgnoreCase);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or WorkflowValidationException)
+                {
+                    reportChanged = true;
+                }
+            }
             var pending = new List<WorkflowOfficeShopFile>();
             var baselineChanged = false;
             static bool IsProgram(string name) => !name.Contains('/') &&
@@ -310,7 +335,10 @@ internal sealed partial class WorkflowOfficeStorageClient
                 var homeHash = local.TryGetValue(name, out var localName) ?
                     (await WorkflowOfficeProjectPaths.FingerprintAsync(Child(folder, localName), token)).Hash : null;
                 var previous = baseline.GetValueOrDefault(name);
-                if (expected?.GetValueOrDefault(name) is { } approved && officeHash != approved.HomeHash &&
+                var approved = expected?.GetValueOrDefault(name);
+                WorkflowValidationException ApprovalChanged() =>
+                    new($"Подтверждённая версия файла «{name}» проекта «{project.Name}» изменилась или недоступна. Начните подбор заново.");
+                if (approved is not null && officeHash != approved.HomeHash &&
                     (afterUpload || homeHash == previous))
                 {
                     if (homeHash is not null && homeHash != officeHash && !unavailable.Contains(name))
@@ -318,7 +346,7 @@ internal sealed partial class WorkflowOfficeStorageClient
                         pending.Add(new(project.Id, project.Name, name, homeHash, officeHash, approved.HomeHash));
                         continue;
                     }
-                    throw new WorkflowValidationException($"Подтверждённая версия файла «{name}» проекта «{project.Name}» изменилась или недоступна. Начните подбор заново.");
+                    throw ApprovalChanged();
                 }
                 if (homeHash == officeHash)
                 {
@@ -338,15 +366,17 @@ internal sealed partial class WorkflowOfficeStorageClient
                 if (unavailable.Contains(name))
                     throw new WorkflowValidationException($"Файл «{name}» проекта «{project.Name}» недоступен в офисе. Закройте его и обновите подбор.");
                 if (!name.Contains('/') && Path.GetExtension(name).Equals(".pdf", StringComparison.OrdinalIgnoreCase) &&
-                    WorkflowShopDiscovery.IsUnrelatedBlockPdf(Child(folder, name), project, machine, local.Keys.Where(IsProgram), token))
+                    WorkflowShopDiscovery.IsUnrelatedShopPdf(Child(folder, name), project, machine, local.Keys.Where(IsProgram), token))
                 {
+                    if (approved is not null && officeHash != approved.HomeHash)
+                        throw ApprovalChanged();
                     if (officeFile is null || await IsOfficePdfUnrelatedAsync(officeFile)) continue;
                     throw new WorkflowValidationException($"Домашний PDF «{name}» проекта «{project.Name}» не относится к комплекту. В офисе файл с этим именем может быть рабочей картой. Проверьте PDF в папке проекта перед передачей.");
                 }
                 pending.Add(new(project.Id, project.Name, name, homeHash, officeHash, previous));
             }
             if (baselineChanged) await SaveBaselineAsync(folder, baseline, token);
-            return pending.ToArray();
+            return (pending.ToArray(), reportChanged);
 
             async Task<bool> IsOfficePdfUnrelatedAsync(ProjectFile file)
             {
@@ -360,7 +390,7 @@ internal sealed partial class WorkflowOfficeStorageClient
                 try
                 {
                     await DownloadFileAsync(ProjectRoute(orderId, project.Id), file, candidate, token);
-                    var unrelated = WorkflowShopDiscovery.IsUnrelatedBlockPdf(candidate, project, machine, programs, token);
+                    var unrelated = WorkflowShopDiscovery.IsUnrelatedShopPdf(candidate, project, machine, programs, token);
                     officePdfChecks[key] = new(file.Sha256, programs, unrelated);
                     return unrelated;
                 }

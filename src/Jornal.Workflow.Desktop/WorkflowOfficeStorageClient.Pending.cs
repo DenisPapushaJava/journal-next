@@ -7,33 +7,42 @@ namespace Jornal.Workflow.Desktop;
 internal sealed record WorkflowOfficePendingFiles(Guid[] Projects, Guid[] Unavailable, bool IndexUnavailable = false)
 {
     public bool Incomplete => IndexUnavailable || Unavailable.Length > 0;
+
+    internal WorkflowOfficePendingFiles Update(IReadOnlySet<Guid> scope, WorkflowOfficePendingFiles latest) => latest.IndexUnavailable
+        ? this with { IndexUnavailable = true }
+        : new(Projects.Where(id => !scope.Contains(id)).Concat(latest.Projects).ToArray(),
+            Unavailable.Where(id => !scope.Contains(id)).Concat(latest.Unavailable).ToArray(), IndexUnavailable);
 }
 
 internal sealed record WorkflowOfficeFileBatch(int Completed, int Sent, string[] Problems);
 
 internal sealed partial class WorkflowOfficeStorageClient
 {
-    internal async Task<WorkflowOfficePendingFiles> ScanPendingFilesAsync(CancellationToken token, IReadOnlySet<Guid>? scope = null)
+    internal async Task<WorkflowOfficePendingFiles> ScanPendingFilesAsync(CancellationToken token, IReadOnlySet<Guid>? scope = null,
+        CuttingProject[]? orderProjects = null, string? copiesRoot = null)
     {
-        Guid[] copies;
-        try { copies = FindLocalCopies(token); }
+        IEnumerable<(Guid Id, string? NativePath)> copies;
+        try
+        {
+            copies = orderProjects is not null ? orderProjects.Select(project => (project.Id, project.NativePath)) :
+                FindLocalCopies(token).Where(id => scope is null || scope.Contains(id)).Select(id => (id, (string?)null));
+        }
         catch (Exception ex) when (IsCopyUnavailable(ex)) { return new([], [], IndexUnavailable: true); }
 
         var pending = new List<Guid>();
         var unavailable = new List<Guid>();
-        foreach (var project in copies)
+        foreach (var (id, nativePath) in copies)
         {
             token.ThrowIfCancellationRequested();
-            if (scope is not null && !scope.Contains(project)) continue;
             try
             {
-                switch (await HasPendingFilesAsync(project, null, null, token, indexedCopy: true))
+                switch (await HasPendingFilesAsync(id, copiesRoot, nativePath, token, indexedCopy: orderProjects is null))
                 {
-                    case true: pending.Add(project); break;
-                    case null: unavailable.Add(project); break;
+                    case true: pending.Add(id); break;
+                    case null: unavailable.Add(id); break;
                 }
             }
-            catch (Exception ex) when (IsCopyUnavailable(ex)) { unavailable.Add(project); }
+            catch (Exception ex) when (IsCopyUnavailable(ex)) { unavailable.Add(id); }
         }
         return new(pending.ToArray(), unavailable.ToArray());
     }
@@ -60,14 +69,14 @@ internal sealed partial class WorkflowOfficeStorageClient
     }
 
     internal async Task<WorkflowOfficeFileBatch> PublishPendingFilesAsync(Guid[] projects, WorkflowOrder[] visibleOrders,
-        IProgress<int> progress, CancellationToken token)
+        IProgress<int> progress, CancellationToken token, WorkflowOrder? orderScope = null, string? copiesRoot = null)
     {
         if (!settings.CanWrite) throw new WorkflowValidationException("На сервере выключено удалённое сохранение.");
         var missing = projects.ToHashSet();
         var targets = new Dictionary<Guid, (WorkflowOrder Order, CuttingProject Project)>();
         var problems = new List<string>();
         var failedLookup = false;
-        try { await FindOfficeProjectsAsync(missing, visibleOrders, targets, token); }
+        try { await FindOfficeProjectsAsync(missing, visibleOrders, targets, token, orderScope?.Id); }
         catch (WorkflowOfficeSyncUnavailableException ex) { return new(0, 0, [ex.Message]); }
         catch (Exception ex) when (IsCopyUnavailable(ex) || ex is WorkflowConflictException) { failedLookup = true; }
 
@@ -81,7 +90,7 @@ internal sealed partial class WorkflowOfficeStorageClient
             {
                 try
                 {
-                    var publication = await PublishCopyAsync(target.Order.Id, project, token,
+                    var publication = await PublishCopyAsync(target.Order.Id, project, token, copiesRoot, target.Project.NativePath,
                         reportName: WorkflowOfficeProjectPaths.AcceptedReportName(target.Order, project), verifyProject: target.Project);
                     sent += publication.Sent;
                     problems.AddRange(publication.Problems.Select(message => $"{target.Project.Name} — {message}"));
@@ -101,7 +110,10 @@ internal sealed partial class WorkflowOfficeStorageClient
             }
             progress.Report(++checkedProjects);
         }
-        if (missing.Count > 0)
+        if (missing.Count > 0 && orderScope is not null && !failedLookup)
+            problems.AddRange(orderScope.Projects.Where(project => missing.Contains(project.Id)).Select(project =>
+                $"{project.Name} — проект недоступен в активной заявке. Обновите журнал и проверьте корзину."));
+        else if (missing.Count > 0)
             problems.Add(failedLookup
                 ? $"Проектов, для которых не удалось проверить офисную заявку: {missing.Count}. Проверьте связь и повторите отправку."
                 : $"Проектов, которых нет в активных заявках сервера: {missing.Count}. Проверьте корзину заявок и проектов.");
@@ -109,11 +121,11 @@ internal sealed partial class WorkflowOfficeStorageClient
     }
 
     private async Task FindOfficeProjectsAsync(HashSet<Guid> missing, WorkflowOrder[] visibleOrders,
-        Dictionary<Guid, (WorkflowOrder Order, CuttingProject Project)> targets, CancellationToken token)
+        Dictionary<Guid, (WorkflowOrder Order, CuttingProject Project)> targets, CancellationToken token, Guid? orderScope = null)
     {
         void FindTargets(IEnumerable<WorkflowOrder> orders)
         {
-            foreach (var order in orders.Where(o => !o.IsDeleted))
+            foreach (var order in orders.Where(o => !o.IsDeleted && (orderScope is null || o.Id == orderScope)))
                 foreach (var project in order.ActiveProjects)
                     if (missing.Remove(project.Id))
                         targets.Add(project.Id, (order, project));
@@ -122,8 +134,8 @@ internal sealed partial class WorkflowOfficeStorageClient
         var query = new WorkflowReadQuery();
         long? catalogVersion = null;
         // The visible list may predate edits made on another computer.
-        var knownOrders = visibleOrders.Where(order => !order.IsDeleted && order.ActiveProjects.Any(project => missing.Contains(project.Id)))
-            .Select(order => order.Id);
+        IEnumerable<Guid> knownOrders = orderScope is { } id ? [id] : visibleOrders
+            .Where(order => !order.IsDeleted && order.ActiveProjects.Any(project => missing.Contains(project.Id))).Select(order => order.Id);
         foreach (var ids in knownOrders.Distinct().Chunk(query.Limit))
         {
             var current = await SendStorageAsync(new(1, WorkflowAccessOperation.ReadOrders, "", OrderIds: ids,
@@ -132,7 +144,7 @@ internal sealed partial class WorkflowOfficeStorageClient
             FindTargets(current.Orders!);
         }
         // Old copies only store the project ID. Search beyond the current date and filters.
-        while (missing.Count > 0)
+        while (orderScope is null && missing.Count > 0)
         {
             token.ThrowIfCancellationRequested();
             var page = await SendStorageAsync(new(1, WorkflowAccessOperation.Read, "", Query: query, KnownCatalogVersion: catalogVersion), token, workingFiles: true);

@@ -112,6 +112,45 @@ public sealed class WorkflowWaterjetMapSigningTests
         using var pdf = Pig.Open(path); Assert.DoesNotContain("Старая подпись", pdf.GetPage(1).Text);
     }
 
+    [Theory]
+    [InlineData(418, 431, false, true)]
+    [InlineData(419, 419.4, false, true)]
+    [InlineData(412, 431, false, false)]
+    [InlineData(412, 431, true, false)]
+    public async Task OrderFieldAnnotationsAllowSigningWhenCaptionIsClear(double bottom, double top, bool alreadySigned, bool fits)
+    {
+        using var f = new MapSigningFixture("ГАР");
+        var path = WaterjetMapFixture.Create(f, caption: alreadySigned ? f.Signature : "");
+        var bounds = new PdfRectangle(new XPoint(185, bottom), new XPoint(285, top));
+        using (var pdf = PdfReader.Open(path, PdfDocumentOpenMode.Modify))
+        {
+            var note = new PdfTextAnnotation { Contents = "Марка материала", Rectangle = bounds };
+            note.Elements.SetName("/Subtype", "/FreeText");
+            pdf.Pages[0].Annotations.Add(note);
+            pdf.Save(path);
+        }
+
+        var original = await File.ReadAllBytesAsync(path, Token);
+        var result = Assert.Single(await f.Sign());
+        if (!fits)
+        {
+            Assert.Equal(MapSigningStatus.Failed, result.Status);
+            Assert.Contains("пометка перекрывает подпись", result.Message);
+            Assert.Equal(original, await File.ReadAllBytesAsync(path, Token));
+            return;
+        }
+
+        Assert.True(result.Status == MapSigningStatus.Signed, result.Message);
+        using (var pdf = Pig.Open(path)) Assert.Contains("БЛЦБ-009337", pdf.GetPage(1).Text);
+        using (var pdf = PdfReader.Open(path, PdfDocumentOpenMode.Modify))
+        {
+            var note = Assert.Single(pdf.Pages[0].Annotations.Cast<PdfAnnotation>(), note => note.Contents == "Марка материала");
+            Assert.Equal(bounds, note.Rectangle);
+            Assert.Equal("/FreeText", note.Elements.GetName("/Subtype"));
+        }
+        Assert.Equal(MapSigningStatus.Unchanged, Assert.Single(await f.Sign()).Status);
+    }
+
     [Fact]
     public async Task EditedStreamWithDrawingKeepsTheWholeMapInsteadOfDeletingMergedContents()
     {

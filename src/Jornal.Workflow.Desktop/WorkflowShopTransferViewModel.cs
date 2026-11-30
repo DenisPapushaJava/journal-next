@@ -13,7 +13,7 @@ public partial class WorkflowShopFileChoice(ShopFile file) : ObservableObject
     { File = value; OnPropertyChanged(nameof(File)); OnPropertyChanged(nameof(Detail)); }
     public string Name => File.Name;
     public string Detail => (File.Kind == ShopFileKind.Program ? "УП · " : "Карта · ") + File.Reason;
-    public bool CanSelect => File.IsReadable;
+    public bool CanSelect => File.IsReadable && !File.Ignored;
     [ObservableProperty] private bool _isSelected = file.Suggested;
 }
 
@@ -34,10 +34,11 @@ public partial class WorkflowShopProjectChoice : ObservableObject
         !WorkflowShopTransfer.MatchesDestination(Selection, contents, target.BundleKey, target.PdfExportVersion, target.InputKey);
     public string? Problem { get; }
     public bool HasBending => Plan.Bending is not null;
-    public string SelectionHelp => Problem is not null ? "" : Plan.ReviewReason ?? (Files.Length == 0 ?
+    private string? RequiredProgramProblem => ShopTransferSelection.RequiredProgramProblem(Files.Where(f => f.IsSelected).Select(f => f.File));
+    public string SelectionHelp => Problem is not null ? "" : RequiredProgramProblem ?? Plan.ReviewReason ?? (Files.Length == 0 ?
         "Рядом с рабочим проектом пока нет УП и карт. Сохраните их в папку проекта и нажмите «Обновить подбор»." :
-        !Files.Any(f => f.File.Kind == ShopFileKind.Program) ? "Не найдены программы резки. Сохраните УП рядом с рабочим проектом и обновите подбор." :
-        !Files.Any(f => f.File.Kind == ShopFileKind.Map) ? "Не найдены карты раскроя. Сохраните карты рядом с рабочим проектом и обновите подбор." :
+        !Files.Any(f => f.File.Kind == ShopFileKind.Program && !f.File.Ignored) ? "Не найдены программы резки. Сохраните УП рядом с рабочим проектом и обновите подбор." :
+        !Files.Any(f => f.File.Kind == ShopFileKind.Map && !f.File.Ignored) ? "Не найдены карты раскроя. Сохраните карты рядом с рабочим проектом и обновите подбор." :
         Plan.Files.All(f => !f.Suggested) ? "Связи файлов не подтверждены автоматически. Откройте нужные УП и карты, отметьте их и подтвердите состав ниже." : "");
     public bool HasSelectionHelp => SelectionHelp.Length > 0;
     public string BendingText => Plan.Bending is { } tree ? $"ГИБКА — целиком: файлов {tree.Files.Length}, папок {tree.Directories.Length}. Включая скрытые файлы и пустые папки." : "";
@@ -49,7 +50,8 @@ public partial class WorkflowShopProjectChoice : ObservableObject
     partial void OnArchivedFolderChanged(string? value) => OnPropertyChanged(nameof(ArchiveAction));
     public bool RequiresReview => Plan.NeedsReview || Files.Any(f => f.IsSelected != f.File.Suggested);
     public bool CanCopy => Problem is null && (!RequiresReview || Reviewed) && Files.Any(f => f.IsSelected && f.File.Kind == ShopFileKind.Program) &&
-        Files.Any(f => f.IsSelected && f.File.Kind == ShopFileKind.Map) && !Files.Any(f => f.IsSelected && (!f.File.IsReadable || f.File.Length == 0));
+        Files.Any(f => f.IsSelected && f.File.Kind == ShopFileKind.Map) && !Files.Any(f => f.IsSelected && (!f.CanSelect || f.File.Length == 0)) &&
+        RequiredProgramProblem is null;
     public string Summary => Result ?? Problem ?? (CanCopy ? "Комплект выбран" : "Проверьте УП и карты");
     public ShopTransferSelection Selection
     {
@@ -97,7 +99,7 @@ public partial class WorkflowShopProjectChoice : ObservableObject
     }
     partial void OnReviewedChanged(bool value) => Changed();
     partial void OnResultChanged(string? value) => OnPropertyChanged(nameof(Summary));
-    private void Changed() { OnPropertyChanged(nameof(RequiresReview)); OnPropertyChanged(nameof(RequiresReplacement)); OnPropertyChanged(nameof(CanCopy)); OnPropertyChanged(nameof(Summary)); }
+    private void Changed() { OnPropertyChanged(nameof(RequiresReview)); OnPropertyChanged(nameof(RequiresReplacement)); OnPropertyChanged(nameof(CanCopy)); OnPropertyChanged(nameof(Summary)); OnPropertyChanged(nameof(SelectionHelp)); OnPropertyChanged(nameof(HasSelectionHelp)); }
 }
 
 public partial class WorkflowShopTransferViewModel(string root, string sourceId, WorkflowOrder order, WorkflowWorkspace workspace,

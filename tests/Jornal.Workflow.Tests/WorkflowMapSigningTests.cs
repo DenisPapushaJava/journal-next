@@ -37,7 +37,16 @@ internal sealed class MapSigningFixture : IDisposable
     internal Task<MapSigningResult[]> Sign(Guid? project = null, Func<CancellationToken, Task>? validate = null) =>
         WorkflowMapSigning.SignAsync(Order, Book, project, validate ?? (_ => Task.CompletedTask), TestContext.Current.CancellationToken);
 
-    internal string Create(string name = "Карта.pdf", string comment = "", int maps = 1, bool continuation = false, bool note = false, string? native = null, string? station = null, string? cnc = null)
+    internal static void CreateScan(string path, double width = 200)
+    {
+        using var pdf = new PdfSharp.Pdf.PdfDocument();
+        using (var graphics = XGraphics.FromPdfPage(pdf.AddPage()))
+            graphics.DrawRectangle(XPens.Black, 50, 50, width, 100);
+        pdf.Save(path);
+    }
+
+    internal string Create(string name = "Карта.pdf", string comment = "", int maps = 1, bool continuation = false, bool note = false, string? native = null, string? station = null, string? cnc = null,
+        string? lastCnc = null)
     {
         var path = Path.Combine(Root, name);
         using var pdf = new PdfSharp.Pdf.PdfDocument();
@@ -54,7 +63,7 @@ internal sealed class MapSigningFixture : IDisposable
                 Project.Name.EndsWith("ГАЗО-КИСЛОРОДНАЯ", StringComparison.Ordinal) ? "Кристалл 260 + ГАЗ" : "3-Лазер"), 96, 29);
             Text("Дата", 415, 29); Text("29.10.2026", 460, 29);
             Text("Проект", 16, 49); Text(native ?? Path.GetFileName(Project.NativePath)!, 96, 49);
-            Text("CNC", 415, 49); Text(cnc ?? $"Лист{i + 1}" + (Project.Name.EndsWith("ЛАЗЕР", StringComparison.Ordinal) ? ".cnc" : ".nc"), 450, 49);
+            Text("CNC", 415, 49); Text((i == maps - 1 ? lastCnc : null) ?? cnc ?? $"Лист{i + 1}" + (Project.Name.EndsWith("ЛАЗЕР", StringComparison.Ordinal) ? ".cnc" : ".nc"), 450, 49);
             Text("Комментарий", 16, 69); if (comment.Length > 0) Text(comment, 194, 69);
             g.DrawRectangle(XPens.Blue, 20, 100, 500, 300); g.DrawEllipse(XPens.Black, 40, 125, 85, 45);
             Text("Материал Ст3", 20, 440); Text("Название детали Кол-во Всего", 20, 470);
@@ -284,6 +293,7 @@ public sealed class WorkflowMapSigningTests
     [Theory]
     [InlineData("rotate")]
     [InlineData("annotation")]
+    [InlineData("fields")]
     [InlineData("unknown-page")]
     [InlineData("crop")]
     public async Task UnsupportedPageOrAnnotationOverCommentLeavesWholePdfUntouched(string scenario)
@@ -295,12 +305,39 @@ public sealed class WorkflowMapSigningTests
             if (scenario == "crop") doc.Pages[0].CropBox = new(new XPoint(10, 10), new XPoint(585, 832));
             if (scenario == "annotation") doc.Pages[0].Annotations.Add(new PdfTextAnnotation
             { Contents = "Ручная пометка поверх подписи", Rectangle = new(new XPoint(200, 770), new XPoint(400, 783)) });
+            if (scenario == "fields")
+            {
+                var form = new PdfDictionary(doc); var fields = new PdfArray(doc);
+                fields.Elements.Add(new PdfDictionary(doc)); form.Elements["/Fields"] = fields;
+                doc.Internals.Catalog.Elements["/AcroForm"] = form;
+            }
             if (scenario == "unknown-page") doc.AddPage();
             doc.Save(path);
         }
         var bytes = await File.ReadAllBytesAsync(path, Token);
         Assert.Equal(MapSigningStatus.Failed, Assert.Single(await f.Sign()).Status);
         Assert.Equal(bytes, await File.ReadAllBytesAsync(path, Token)); Assert.False(Directory.Exists(Path.Combine(f.Root, WorkflowMapSigning.BackupFolder)));
+    }
+
+    [Fact]
+    public async Task EmptyFormAndPreviousFreeTextCaptionPermitBlockSigningAndKeepOtherNotes()
+    {
+        using var f = new MapSigningFixture(); var path = f.Create(note: true);
+        using (var doc = PdfReader.Open(path, PdfDocumentOpenMode.Modify))
+        {
+            var form = new PdfDictionary(doc); form.Elements["/Fields"] = new PdfArray(doc); form.Elements["/DR"] = new PdfDictionary(doc);
+            doc.Internals.Catalog.Elements["/AcroForm"] = form;
+            var caption = new PdfTextAnnotation { Contents = "(4 мм) 1029-121314, Юрченко, (ЗПТО), БЛЦБ-000001",
+                Rectangle = new(new XPoint(192, 770), new XPoint(460, 786)) };
+            caption.Elements.SetName("/Subtype", "/FreeText"); doc.Pages[0].Annotations.Add(caption);
+            doc.Save(path);
+        }
+        var result = Assert.Single(await f.Sign());
+        Assert.True(result.Status == MapSigningStatus.Signed, result.Message);
+        using (var after = PdfDocument.Open(path)) Assert.Contains("БЛЦБ-009337", after.GetPage(1).Text);
+        using (var sharp = PdfReader.Open(path, PdfDocumentOpenMode.Modify))
+            Assert.Equal("Снять заусенцы", Assert.Single(sharp.Pages[0].Annotations.Cast<PdfAnnotation>()).Contents);
+        Assert.Equal(MapSigningStatus.Unchanged, Assert.Single(await f.Sign()).Status);
     }
 
     [Fact]

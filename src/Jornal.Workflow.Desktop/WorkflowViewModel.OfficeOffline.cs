@@ -46,6 +46,7 @@ public partial class WorkflowViewModel
         OnPropertyChanged(nameof(OfflineJournalStatus));
         OnPropertyChanged(nameof(HasOfflineOfficeFolders));
         OnPropertyChanged(nameof(HasOfficePendingFilesNotice));
+        OnPropertyChanged(nameof(HasOrderOfficeFiles));
         NotifyOfflineCardVisibility();
         NotifyNewOrderActions();
     }

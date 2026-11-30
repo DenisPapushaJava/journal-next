@@ -103,7 +103,7 @@ public sealed class WorkflowSignedTransferTests
     [InlineData("Лазер", "*not saved*", ".cnc")]
     [InlineData("Плазма", "", ".nc")]
     [InlineData("Газо-кислородная", "*NOT SAVED*", ".nc")]
-    public async Task MatchingBlockMapWithoutProgramReferencesCanBeSignedAfterManualSelection(
+    public async Task MatchingBlockMapWithoutProgramReferencesUsesAvailableProgramsAutomatically(
         string machine, string cnc, string extension)
     {
         using var f = new MapSigningFixture(machine);
@@ -117,15 +117,11 @@ public sealed class WorkflowSignedTransferTests
                 _ => Task.CompletedTask, _ => Task.CompletedTask);
             await model.RefreshAsync();
             Assert.Null(model.Error);
-            Assert.False(model.CanStartAutomatically);
+            Assert.True(model.CanStartAutomatically);
             var row = Assert.Single(model.Projects);
-            Assert.True(row.RequiresReview);
+            Assert.False(row.RequiresReview);
             Assert.Equal(3, row.Files.Length);
-            Assert.All(row.Files, choice => Assert.False(choice.IsSelected));
-            foreach (var choice in row.Files) choice.IsSelected = true;
-            Assert.False(model.CanCopy);
-            row.Reviewed = true;
-            Assert.True(model.CanCopy);
+            Assert.All(row.Files, choice => Assert.True(choice.IsSelected));
 
             await model.CopyAsync();
             Assert.True(model.AllPrepared, model.Error);
@@ -142,7 +138,7 @@ public sealed class WorkflowSignedTransferTests
     }
 
     [Fact]
-    public async Task SelectedForeignMapStopsWholeTransferAndUnselectedDocumentIsNeverOpened()
+    public async Task ForeignMapCannotBeSelectedAndAnUnreadableExtraDoesNotPreventManualTransfer()
     {
         using var f = new MapSigningFixture(); f.Create();
         await File.WriteAllTextAsync(Path.Combine(f.Root, "Лист1.cnc"), "UP", Token);
@@ -154,12 +150,16 @@ public sealed class WorkflowSignedTransferTests
                 _ => { copies++; return Task.CompletedTask; }, recordHandoff: (_, _) => { marks++; return Task.CompletedTask; });
             await model.RefreshAsync(); var row = Assert.Single(model.Projects);
             var choice = Assert.Single(row.Files, c => c.File.SourcePath == foreign);
+            Assert.False(choice.CanSelect);
             choice.IsSelected = true; row.Reviewed = true;
+            var rejected = await Assert.ThrowsAsync<WorkflowValidationException>(() =>
+                WorkflowShopTransfer.PreflightAsync(shop, "db", f.Order.Id, [row.Selection], false, _ => Task.CompletedTask, token: Token));
+            Assert.Contains("исключён из комплекта", rejected.Message);
             await model.CopyAsync(); Assert.False(model.AllPrepared); Assert.False(model.TextCopied); Assert.False(Directory.Exists(shop));
-            Assert.Contains("не является картой", model.Error); Assert.False(model.CanCopy);
+            Assert.False(model.CanCopy);
             Assert.Equal(0, copies); Assert.Equal(0, marks);
 
-            // Explicitly rescan after a failed/partially signed action; skip the unrelated PDF.
+            // A locked extra is excluded manually using the existing review path.
             using var locked = File.Open(foreign, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
             await model.RefreshAsync(); row = Assert.Single(model.Projects);
             Assert.False(Assert.Single(row.Files, c => c.File.SourcePath == foreign).IsSelected);

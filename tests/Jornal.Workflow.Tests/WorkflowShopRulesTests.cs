@@ -49,6 +49,55 @@ public sealed class WorkflowShopRulesTests
         finally { Clean(f); }
     }
 
+    [Theory]
+    [InlineData("Лазер", ".cnc", "*not saved*")]
+    [InlineData("Плазма", ".nc", "*not saved")]
+    [InlineData("Газо-кислородная", ".nc", "")]
+    public async Task MissingCncLabelUsesFolderProgramsAndKeepsEveryExplicitReference(string machine, string extension, string placeholder)
+    {
+        using var f = new MapSigningFixture(machine);
+        var required = "Лист1" + extension;
+        Program(f, required);
+        Program(f, "Другой лист" + extension);
+        Program(f, "Чужой" + extension);
+        f.Create(maps: 2, lastCnc: placeholder);
+        f.Create("Чужая.pdf", native: "другой.rcam", cnc: "Чужой" + extension);
+        var plan = await Plan(f);
+        Assert.False(plan.NeedsReview, plan.ReviewReason);
+        Assert.Equal(3, plan.Files.Count(file => file.Suggested));
+        Assert.True(plan.Files.Single(file => file.Name == "Чужой" + extension).Ignored);
+        var remaining = plan.Files.Where(file => file.Suggested && file.Name != required).ToArray();
+        var exception = await Assert.ThrowsAsync<WorkflowValidationException>(() => WorkflowShopTransfer.PreflightAsync(f.Root + "-shop", "test", f.Order.Id,
+            [new(plan, remaining, true, null)], false, _ => Task.CompletedTask, token: Token));
+        Assert.Contains(required, exception.Message);
+        var choice = new WorkflowShopProjectChoice(plan, null, null);
+        choice.Files.Single(file => file.Name == required).IsSelected = false;
+        choice.Reviewed = true;
+        Assert.False(choice.CanCopy);
+        Assert.Contains(required, choice.SelectionHelp);
+        Assert.Equal(2, Assert.Single(await f.Sign()).Pages);
+    }
+
+    [Fact]
+    public async Task CompetingMapWithNoCncReferenceRequiresAnExplicitChoice()
+    {
+        using var f = new MapSigningFixture();
+        Program(f);
+        f.Create();
+        f.Create("Другой вариант.pdf", cnc: "*not saved*");
+        var plan = await Plan(f);
+        var choice = new WorkflowShopProjectChoice(plan, null, null);
+        Assert.True(choice.RequiresReview);
+        Assert.False(choice.CanCopy);
+        Assert.Equal("Карта.pdf", Assert.Single(choice.Files, file => file.IsSelected && file.File.Kind == ShopFileKind.Map).File.Name);
+        var alternate = Assert.Single(choice.Files, file => file.File.Name == "Другой вариант.pdf");
+        Assert.True(alternate.CanSelect);
+        Assert.False(alternate.IsSelected);
+        choice.Reviewed = true;
+        Assert.True(choice.CanCopy);
+        Assert.DoesNotContain(choice.Selection.Files, file => file.Name == alternate.File.Name);
+    }
+
     [Fact]
     public async Task ChangedForeignMapIsReclassifiedWithoutBlockingOrCopyingIt()
     {

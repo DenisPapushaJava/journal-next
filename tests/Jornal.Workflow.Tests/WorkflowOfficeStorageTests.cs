@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using Jornal.Workflow.Core;
 using Jornal.Workflow.Desktop;
 using Jornal.Workflow.Infrastructure;
+using PdfSharp.Drawing;
 using Xunit;
 
 namespace Jornal.Workflow.Tests;
@@ -67,21 +68,45 @@ public sealed partial class WorkflowOfficeStorageTests
     [InlineData("разблокирован посторонний PDF")]
     [InlineData("разблокирована актуальная карта")]
     [InlineData("изменён посторонний PDF")]
+    [InlineData("изменён исключённый скан")]
+    [InlineData("исключённый скан стал картой")]
+    [InlineData("добавлен посторонний PDF")]
+    [InlineData("добавлен чертёж AWJC")]
+    [InlineData("добавлен скан AWJC")]
+    [InlineData("домашний PDF AWJC")]
+    [InlineData("домашний скан AWJC")]
+    [InlineData("домашняя карта заменена сканом AWJC")]
+    [InlineData("подтверждённая домашняя карта стала сканом AWJC")]
+    [InlineData("выбранная карта заменена сканом AWJC")]
+    [InlineData("добавлена карта AWJC")]
+    [InlineData("добавлена карта проекта")]
     [InlineData("посторонний PDF стал картой")]
+    [InlineData("спецификация обновлена в офисе")]
+    [InlineData("спецификация обновлена дома")]
+    [InlineData("спецификация изменилась после подбора")]
+    [InlineData("спецификация занята")]
+    [InlineData("PDF расчёта выбран как карта и изменился")]
     [InlineData("изменён готовый комплект")]
     [InlineData("изменён после подтверждения")]
     [InlineData("повтор без замены")]
     public async Task RemoteShopTransferStagesOfficeFilesChecksAgainAndRecordsThroughServer(string scenario)
     {
-        using var f = new MapSigningFixture();
+        var waterjet = scenario.EndsWith(" AWJC", StringComparison.Ordinal);
+        using var f = new MapSigningFixture(waterjet ? "ГАР" : "Лазер");
         using var home = new ProjectFixture();
         var token = TestContext.Current.CancellationToken;
-        var map = f.Create();
+        var map = waterjet ? WaterjetMapFixture.Create(f) : f.Create();
         var original = await File.ReadAllBytesAsync(map, token);
-        var program = Path.Combine(f.Root, "Лист1.cnc");
+        var homeMapReplaced = scenario is "домашняя карта заменена посторонней" or "домашняя карта заменена сканом AWJC";
+        const string homeScanName = "Скан карты_pp.pdf";
+        const string newHomeMap = "Домашняя карта_pp.pdf";
+        var programName = waterjet ? "Лист1.NC" : "Лист1.cnc";
+        var program = Path.Combine(f.Root, programName);
         await File.WriteAllTextAsync(program, "УП", token);
         await File.WriteAllTextAsync(Path.Combine(f.Root, "Чертёж.dxf"), "Лишний файл", token);
         var other = Path.Combine(f.Root, "Чертёж.pdf");
+        if (scenario is "изменён исключённый скан" or "исключённый скан стал картой")
+            MapSigningFixture.CreateScan(other);
         if (scenario is "изменён посторонний PDF" or "посторонний PDF стал картой" or "разблокирован посторонний PDF" or "обе одноимённые карты посторонние")
             f.Create(name: "Чертёж.pdf", native: "Чужой.rcam", cnc: "Другой.cnc");
         if (scenario == "разблокирована актуальная карта") File.Copy(map, other);
@@ -90,11 +115,23 @@ public sealed partial class WorkflowOfficeStorageTests
         var bending = Directory.CreateDirectory(Path.Combine(f.Root, "ГИБКА", "Лист 1"));
         await File.WriteAllTextAsync(Path.Combine(bending.FullName, "Эскиз.txt"), "Работа на гибку", token);
         var spec = Assert.Single(f.Order.Specifications);
+        var reportPath = scenario == "PDF расчёта выбран как карта и изменился" ? map :
+            scenario.StartsWith("спецификация ", StringComparison.Ordinal) ? Path.Combine(f.Root, "Спецификация.html") : null;
+        AcceptedReport? report = null;
+        if (reportPath is not null)
+        {
+            if (reportPath != map) await File.WriteAllTextAsync(reportPath, "Сохранённая версия", token);
+            var reportHash = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(reportPath, token)));
+            report = await WorkflowReportFiles.ArchiveWorkingReportAsync(reportPath, reportHash,
+                new(spec.Current.DocumentNumber, "29.10.2026", "Ст3", "Базовая", "4", "Лист", "1", "10", "2", "12", "00:01"), token);
+        }
+        if (scenario == "спецификация обновлена в офисе") await File.WriteAllTextAsync(reportPath!, "Новая офисная версия", token);
+        using var lockedReport = scenario == "спецификация занята" ? new FileStream(reportPath!, FileMode.Open, FileAccess.Read, FileShare.None) : null;
         f.Book = f.Book with
         {
             Employees = [f.Book.Employees.Single() with { IsTechnologist = true }],
             Orders = [f.Order with { Specifications = [spec with
-                { Current = spec.Current with { Parameters = spec.Current.Parameters with { HasBending = true } } }] }]
+                { Current = spec.Current with { Parameters = spec.Current.Parameters with { HasBending = true }, SourcePath = reportPath, Report = report } }] }]
         };
         var order = f.Order;
         if (scenario == "папка не синхронизирована")
@@ -167,6 +204,7 @@ public sealed partial class WorkflowOfficeStorageTests
                 var file = Uri.UnescapeDataString(message.RequestUri.Query["?path=".Length..]);
                 if (file == "Чертёж.pdf") otherDownloads++;
                 Assert.NotEqual(".dxf", Path.GetExtension(file));
+                Assert.NotEqual(".html", Path.GetExtension(file));
                 if (message.Method == HttpMethod.Put)
                 {
                     uploads.Add(file);
@@ -202,15 +240,25 @@ public sealed partial class WorkflowOfficeStorageTests
         var store = client.CreateStore();
         var workingCopy = Directory.CreateDirectory(Path.Combine(home.DirectoryPath, "office-projects", id.ToString("N"), f.Project.Id.ToString("N"))).FullName;
         var baselineHash = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(program, token)));
-        var baseline = new Dictionary<string, string> { ["Лист1.cnc"] = baselineHash };
-        if (scenario == "домашняя карта заменена посторонней") baseline[Path.GetFileName(map)] = Convert.ToHexString(SHA256.HashData(original));
+        var baseline = new Dictionary<string, string> { [programName] = baselineHash };
+        if (homeMapReplaced) baseline[Path.GetFileName(map)] = Convert.ToHexString(SHA256.HashData(original));
         if (scenario == "обе одноимённые карты посторонние")
             baseline[Path.GetFileName(other)] = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(other, token)));
+        if (scenario == "спецификация обновлена дома")
+        {
+            baseline[report!.FileName] = report.Sha256;
+            await File.WriteAllTextAsync(Path.Combine(workingCopy, report.FileName), "Новая домашняя версия", token);
+        }
         await File.WriteAllTextAsync(Path.Combine(workingCopy, ".office-copy.json"),
             System.Text.Json.JsonSerializer.Serialize(baseline), token);
-        File.Copy(program, Path.Combine(workingCopy, "Лист1.cnc"));
+        File.Copy(program, Path.Combine(workingCopy, programName));
         if (scenario != "потерян ответ загрузки")
             await File.WriteAllTextAsync(Path.Combine(workingCopy, "Домашний.dxf"), "Лишняя правка вне комплекта", token);
+        if (scenario == "домашний PDF AWJC") WritePartDrawing(Path.Combine(workingCopy, "Деталь.pdf"));
+        if (scenario == "домашний скан AWJC") MapSigningFixture.CreateScan(Path.Combine(workingCopy, homeScanName));
+        if (scenario == "домашняя карта заменена сканом AWJC") MapSigningFixture.CreateScan(Path.Combine(workingCopy, Path.GetFileName(map)));
+        if (scenario == "подтверждённая домашняя карта стала сканом AWJC")
+            File.Move(WaterjetMapFixture.Create(f, newHomeMap, caption: "Новый раскрой"), Path.Combine(workingCopy, newHomeMap));
         var homeEdit = scenario is "локальная правка" or "отправляет локальную правку" or "офисная правка до отправки" or
             "офисная правка во время отправки" or "офисная правка после загрузки" or "потерян ответ загрузки" or "домашняя правка после подтверждения";
         if (homeEdit)
@@ -238,17 +286,39 @@ public sealed partial class WorkflowOfficeStorageTests
             },
             recordHandoff: (at, ct) => store.RecordShopHandoffAsync(order.Id, order.Version, order.TechnologistId, at, ct))
         {
-            PrepareOfficeSources = (approved, progress, ct) => client.PrepareShopSourcesAsync(order, f.Book, null, progress, ct, approved),
+            PrepareOfficeSources = async (approved, progress, ct) =>
+            {
+                var sources = await client.PrepareShopSourcesAsync(order, f.Book, null, progress, ct, approved);
+                Assert.Equal(scenario is "спецификация обновлена в офисе" or "спецификация обновлена дома" or "спецификация занята" ? f.Project.Id : (Guid?)null,
+                    sources.CalculationReviewProjectId);
+                return sources;
+            },
             OpenPublication = ct => client.OpenShopPublicationAsync(order, owner, ct)
         };
         var model = NewModel();
         try
         {
             await model.RefreshAsync();
-            if (scenario == "домашняя карта заменена посторонней")
+            if (scenario == "подтверждённая домашняя карта стала сканом AWJC")
+            {
+                var review = Assert.IsType<WorkflowOfficeShopReview>(model.OfficeReview);
+                Assert.Equal(newHomeMap, Assert.Single(review.Files).Path);
+                MapSigningFixture.CreateScan(Path.Combine(workingCopy, newHomeMap));
+                await model.ContinueOfficeReviewAsync(review);
+                Assert.Contains(newHomeMap, model.Error);
+                Assert.Contains("Начните подбор заново", model.Error);
+                Assert.False(model.CanCopy);
+                Assert.Empty(uploads);
+                Assert.Empty(Directory.EnumerateFileSystemEntries(root));
+                Assert.Equal(0, markAttempts);
+                Assert.Equal(original, await File.ReadAllBytesAsync(map, token));
+                return;
+            }
+            if (homeMapReplaced)
             {
                 Assert.Contains(Path.GetFileName(map), model.Error);
                 Assert.Empty(uploads);
+                Assert.Equal(original, await File.ReadAllBytesAsync(map, token));
                 Assert.Empty(Directory.EnumerateFileSystemEntries(root));
                 Assert.False(model.CanCopy);
                 Assert.Equal(0, markAttempts);
@@ -351,19 +421,44 @@ public sealed partial class WorkflowOfficeStorageTests
             }
             else Assert.True(model.CanStartAutomatically, model.Error);
             if (scenario == "изменено в офисе") await File.WriteAllTextAsync(program, "Изменено", token);
+            if (scenario == "спецификация изменилась после подбора") await File.WriteAllTextAsync(reportPath!, "Новая офисная версия", token);
+            if (scenario == "PDF расчёта выбран как карта и изменился")
+            {
+                f.Create(comment: "Новая пометка");
+                original = await File.ReadAllBytesAsync(map, token);
+            }
             if (scenario == "изменён посторонний PDF")
             {
                 File.Delete(other);
                 f.Create(name: "Чертёж.pdf", native: "Чужой-2.rcam", cnc: "Следующий.cnc");
             }
-            if (scenario == "посторонний PDF стал картой") File.Copy(map, other, overwrite: true);
+            if (scenario == "изменён исключённый скан") MapSigningFixture.CreateScan(other, width: 300);
+            if (scenario is "посторонний PDF стал картой" or "исключённый скан стал картой") File.Copy(map, other, overwrite: true);
+            if (scenario == "добавлен посторонний PDF")
+                f.Create(name: Path.GetFileName(other), native: "Чужой.rcam", cnc: "Другой.cnc");
+            if (scenario is "добавлена карта проекта" or "добавлена карта AWJC") File.Copy(map, other);
+            if (scenario == "добавлен чертёж AWJC") WritePartDrawing(other);
+            if (scenario == "добавлен скан AWJC") MapSigningFixture.CreateScan(other);
+            if (scenario == "выбранная карта заменена сканом AWJC")
+            {
+                MapSigningFixture.CreateScan(map);
+                original = await File.ReadAllBytesAsync(map, token);
+            }
             var otherDownloadsBeforeCopy = otherDownloads;
             await model.CopyAsync();
             var row = Assert.Single(model.Projects);
             Assert.Equal(original, await File.ReadAllBytesAsync(map, token));
-            if (scenario is "изменено в офисе" or "посторонний PDF стал картой" or "разблокирована актуальная карта")
+            if (scenario is "изменено в офисе" or "посторонний PDF стал картой" or "разблокирована актуальная карта" or
+                "PDF расчёта выбран как карта и изменился" or "добавлена карта проекта" or "исключённый скан стал картой" or
+                "добавлена карта AWJC" or "выбранная карта заменена сканом AWJC")
             {
-                Assert.Contains(scenario == "изменено в офисе" ? "Лист1.cnc" : "Чертёж.pdf", model.Error);
+                var changedFile = scenario switch
+                {
+                    "изменено в офисе" => "Лист1.cnc",
+                    "PDF расчёта выбран как карта и изменился" or "выбранная карта заменена сканом AWJC" => Path.GetFileName(map),
+                    _ => "Чертёж.pdf"
+                };
+                Assert.Contains(changedFile, model.Error);
                 Assert.False(Directory.Exists(row.Destination));
                 Assert.Equal(0, markAttempts);
                 Assert.Equal(0, clipboardWrites);
@@ -380,10 +475,25 @@ public sealed partial class WorkflowOfficeStorageTests
                 Assert.Equal(0, clipboardWrites);
                 return;
             }
-            if (scenario is "разблокирован посторонний PDF" or "изменён посторонний PDF")
+            if (scenario is "разблокирован посторонний PDF" or "изменён посторонний PDF" or "добавлен посторонний PDF" or
+                "изменён исключённый скан" or "добавлен чертёж AWJC" or "добавлен скан AWJC")
+            {
                 Assert.Equal(1, otherDownloads - otherDownloadsBeforeCopy);
+                Assert.False(File.Exists(Path.Combine(row.Destination, Path.GetFileName(other))));
+            }
             if (scenario == "обе одноимённые карты посторонние")
                 Assert.Equal(otherDownloadsBeforeCopy, otherDownloads);
+            if (scenario == "домашний PDF AWJC")
+            {
+                Assert.Empty(uploads);
+                Assert.False(File.Exists(Path.Combine(row.Destination, "Деталь.pdf")));
+            }
+            if (scenario == "домашний скан AWJC")
+            {
+                Assert.Empty(uploads);
+                Assert.True(File.Exists(Path.Combine(workingCopy, homeScanName)));
+                Assert.False(File.Exists(Path.Combine(row.Destination, homeScanName)));
+            }
             Assert.Equal(1, markAttempts);
             Assert.True(f.Order.HasShopHandoff);
             Assert.Equal("Работа на гибку", await File.ReadAllTextAsync(Path.Combine(row.Destination, "ГИБКА", "Лист 1", "Эскиз.txt"), token));
@@ -416,6 +526,14 @@ public sealed partial class WorkflowOfficeStorageTests
             }
         }
         finally { model.Discard(); }
+
+        static void WritePartDrawing(string path)
+        {
+            using var drawing = new PdfSharp.Pdf.PdfDocument();
+            using (var graphics = XGraphics.FromPdfPage(drawing.AddPage()))
+                graphics.DrawString("Чертёж детали. Размеры в миллиметрах.", WorkflowPdfFont.Create(10), XBrushes.Black, new XPoint(50, 50));
+            drawing.Save(path);
+        }
     }
 
     [Fact]
