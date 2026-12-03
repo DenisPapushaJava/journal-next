@@ -232,13 +232,15 @@ public sealed class WorkflowReportParserTests
         Assert.Equal(4, report.SheetCount!.Value);
         Assert.Equal(17.1m, report.WeightKilograms!.Value);
         Assert.Equal(expected, report.PunchCount?.Value);
-        const string nativeName = "6 мм 2026-11-12-131202--AWJC.dig";
-        var native = Path.Combine(Path.GetTempPath(), nativeName);
-        var project = new CuttingProject(Guid.NewGuid(), Guid.NewGuid(), 1, Guid.NewGuid(), 6,
-            Path.GetFileNameWithoutExtension(native), native, WaterjetPdfSpecificationParser.Profile, DateTimeOffset.Now);
-        var snapshot = new ReportFileSnapshot(Path.ChangeExtension(native, ".pdf"), "", [], report);
-        Assert.True(WorkflowReportFiles.Matches(snapshot, project, null));
-        Assert.False(WorkflowReportFiles.Matches(snapshot, project with { ThicknessMm = 5 }, null));
-        Assert.False(WorkflowReportFiles.Matches(snapshot, project with { NativePath = native.Replace("131202", "131203", StringComparison.Ordinal) }, null));
+        foreach (var units in new[] { "мм", "mm" })
+        {
+            var native = Path.Combine(Path.GetTempPath(), $"6 {units} 2026-11-12-131202--AWJC.dig");
+            var project = new CuttingProject(Guid.NewGuid(), Guid.NewGuid(), 1, Guid.NewGuid(), 6,
+                Path.GetFileNameWithoutExtension(native), native, WaterjetPdfSpecificationParser.Profile, DateTimeOffset.Now);
+            var snapshot = new ReportFileSnapshot(Path.ChangeExtension(native, ".pdf"), "", [], report);
+            Assert.True(WorkflowReportFiles.Matches(snapshot, project, null));
+            Assert.False(WorkflowReportFiles.Matches(snapshot, project with { ThicknessMm = 5 }, null));
+            Assert.False(WorkflowReportFiles.Matches(snapshot, project with { NativePath = native.Replace("131202", "131203", StringComparison.Ordinal) }, null));
+        }
     }
 }

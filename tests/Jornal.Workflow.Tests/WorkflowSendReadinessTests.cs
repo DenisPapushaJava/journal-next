@@ -5,6 +5,7 @@ using Avalonia.Headless.XUnit;
 using Avalonia.Input;
 using Avalonia.Styling;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Jornal.Workflow.Desktop;
 using Xunit;
 
@@ -60,8 +61,15 @@ public sealed class WorkflowSendReadinessTests
             var before = await File.ReadAllBytesAsync(f.Store.FilePath, Token);
             var send = window.FindControl<Button>("CopyWorkflowCuttingTask")!;
             Assert.True(send.IsEffectivelyEnabled); Assert.False(f.Model.CanSendToWork);
-            Click(send); Assert.True(f.Model.IsCuttingTaskProblemVisible); Assert.Empty(window.OwnedWindows); Assert.Null(f.Model.ShopTransfer);
             var reason = window.FindControl<TextBlock>("WorkflowCuttingTaskNotice")!;
+            var beforeSend = window.FindControl<Button>("GoToWorkflowBeforeSendProblem")!;
+            Assert.True(beforeSend.IsEffectivelyVisible);
+            Assert.Contains("БЛЦБ", Assert.IsType<TextBlock>(beforeSend.Content).Text);
+            Assert.False(f.Model.IsCuttingTaskVisible);
+            Click(beforeSend);
+            var header = window.FindControl<Expander>("OrderHeaderExpander")!;
+            Assert.True(header.IsExpanded); header.IsExpanded = false; Pump();
+            Click(send); Assert.True(f.Model.IsCuttingTaskProblemVisible); Assert.Empty(window.OwnedWindows); Assert.Null(f.Model.ShopTransfer);
             Assert.True(reason.IsEffectivelyVisible); Assert.Contains("БЛЦБ", reason.Text);
             Assert.Equal(before, await File.ReadAllBytesAsync(f.Store.FilePath, Token));
             if (Environment.GetEnvironmentVariable("JOURNAL_WORKFLOW_SCREENSHOTS") is { } output)
@@ -81,6 +89,70 @@ public sealed class WorkflowSendReadinessTests
             Assert.Equal(saved, await File.ReadAllBytesAsync(f.Store.FilePath, Token));
         }
         finally { WorkflowTestWindows.Close(window); }
+    }
+
+    [AvaloniaFact]
+    public async Task MissingCalculationIsVisibleBeforeSendingAndPointsToItsProject()
+    {
+        using var f = new ProjectFixture(); await f.InitializeAsync(); var project = await f.AddAsync();
+        f.Model.Blcb = "009337"; await f.Model.SaveHeaderCommand.ExecuteAsync(null);
+
+        Assert.False(f.Model.IsCuttingTaskVisible);
+        Assert.True(f.Model.HasCuttingTaskBeforeSendCaption);
+        Assert.Equal("Нужен расчёт 6 мм", f.Model.CuttingTaskBeforeSendCaption);
+        Assert.Contains(project.Name, f.Model.CuttingTaskNotice);
+        Assert.Equal("Перейти к проекту", f.Model.CuttingTaskActionCaption);
+        Assert.Equal(Jornal.Workflow.Core.CuttingTaskTarget.Project, f.Model.GoToCuttingTaskProblem());
+        Assert.Equal(project.Id, f.Model.SelectedProject!.Project.Id);
+        Assert.Null(f.Model.ShopTransfer);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false, 10_000)] [InlineData(true, 10_000)]
+    [InlineData(false, 10_000_000)] [InlineData(true, 10_000_000)]
+    public async Task PartialTotalAndEarlyHintsFitAtMinimumWindowWidth(bool dark, int length)
+    {
+        using var f = new ProjectFixture(); await f.InitializeAsync();
+        await ProjectFixture.WriteAsync(await f.AddAsync(), length); await f.AcceptAsync();
+        var waiting = await f.AddAsync("Плазма");
+        var window = new WorkflowWindow(new(Path.Combine(f.DirectoryPath, "preferences.json")))
+            { DataContext = f.Model, Width = 1180, Height = 720, RequestedThemeVariant = dark ? ThemeVariant.Dark : ThemeVariant.Light };
+        try
+        {
+            window.Show(); await Until(() => !f.Model.IsBusy);
+            CheckPanel("Укажите БЛЦБ", "blcb");
+            f.Model.Blcb = "009337"; await f.Model.SaveHeaderCommand.ExecuteAsync(null); Pump();
+            CheckPanel("Нужен расчёт 6 мм", "calculation");
+            Assert.Contains(waiting.Name, f.Model.CuttingTaskNotice);
+            Assert.Null(f.Model.ShopTransfer);
+        }
+        finally { WorkflowTestWindows.Close(window); }
+
+        void CheckPanel(string expected, string state)
+        {
+            var panel = window.FindControl<Border>("WorkflowOrderTotal")!;
+            var total = Assert.Single(panel.GetVisualDescendants().OfType<TextBlock>(), text => text.Text == f.Model.TotalText);
+            var action = window.FindControl<Button>("GoToWorkflowBeforeSendProblem")!;
+            var hint = Assert.IsType<TextBlock>(action.Content);
+            Assert.True(action.IsEffectivelyVisible);
+            foreach (var text in new[] { total, hint })
+            {
+                Assert.False(Assert.Single(text.TextLayout.TextLines).HasCollapsed, text.Text);
+                var start = text.TranslatePoint(default, panel)!.Value.X;
+                Assert.InRange(start + text.TextLayout.Width, 0, panel.Bounds.Width);
+                Assert.True(text.TextLayout.Width <= text.Bounds.Width + 0.1, text.Text);
+            }
+            Assert.Equal(expected, hint.Text);
+            Assert.EndsWith(" · частично", total.Text);
+            Assert.Equal("Готово 1 из 2", f.Model.CompletenessCaption);
+            if (length == 10_000 && Environment.GetEnvironmentVariable("JOURNAL_WORKFLOW_SCREENSHOTS") is { } output)
+            {
+                Directory.CreateDirectory(output);
+                using var frame = window.CaptureRenderedFrame();
+                Assert.NotNull(frame);
+                frame.Save(Path.Combine(output, $"shop-hint-{state}-{(dark ? "dark" : "light")}.png"), new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
+            }
+        }
     }
 
     private static void Click(Control control)

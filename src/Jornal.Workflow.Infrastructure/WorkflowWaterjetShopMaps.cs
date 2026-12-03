@@ -35,7 +35,7 @@ internal static class WorkflowWaterjetShopMaps
         return (selected, calculationOnly ? "В папке есть спецификация AWJC. Сохраните PDF-карту постпроцессора рядом с УП и обновите подбор." : null);
     }
 
-    internal static Map Analyze(ShopFile file, SourceDocument document, CancellationToken token = default)
+    internal static Map Analyze(ShopFile file, SourceDocument document, CancellationToken token = default, bool forShop = true)
     {
         token.ThrowIfCancellationRequested();
         if (WorkflowShopDiscovery.IsScan(document)) return new(file, Kind.Scan, [], []);
@@ -43,7 +43,7 @@ internal static class WorkflowWaterjetShopMaps
         foreach (var page in document.Pages)
         {
             token.ThrowIfCancellationRequested();
-            if (AnalyzeHeader(page) is not { } header) continue; // Parts-list continuation pages are normal.
+            if (AnalyzeHeader(page, forShop) is not { } header) continue; // Parts-list continuation pages are normal.
             kinds.Add(header.Type); invalid |= header.InvalidFields;
             drawings.AddRange(header.Drawings); programs.AddRange(header.Programs);
         }
@@ -52,7 +52,9 @@ internal static class WorkflowWaterjetShopMaps
         return new(file, kind, drawings.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), programs.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), invalid);
     }
 
-    internal static Header? AnalyzeHeader(PdfPage page)
+    internal static Header? AnalyzeHeader(PdfPage page) => AnalyzeHeader(page, forShop: true);
+
+    private static Header? AnalyzeHeader(PdfPage page, bool forShop)
     {
         var lines = Lines(page);
         var text = Compact(string.Join(" ", lines.SelectMany(line => line).Select(w => w.Text)));
@@ -63,9 +65,9 @@ internal static class WorkflowWaterjetShopMaps
             (text.Contains("THICKNESS", StringComparison.Ordinal) || text.Contains("ТОЛЩИНА", StringComparison.Ordinal));
         if (!pp && !ce) return null;
         var source = Names(lines, ".dig", pp ? ["Drawing file", "Drawing"] : ["Drawing file", "Имя файла"]);
-        var cnc = pp ? Names(lines, ".nc", ["CNC file"]) : (Values: Array.Empty<string>(), Invalid: false);
+        var cnc = pp && forShop ? Names(lines, ".nc", ["CNC file"]) : (Values: Array.Empty<string>(), Invalid: false);
         return new(pp ? Kind.Postprocessor : Kind.Calculation, source.Values, cnc.Values,
-            source.Invalid || source.Values.Length == 0 || cnc.Invalid || pp && cnc.Values.Length == 0);
+            source.Invalid || source.Values.Length == 0 || cnc.Invalid || pp && forShop && cnc.Values.Length == 0);
     }
 
     internal static ShopFile[] Select(CuttingProject project, ShopFile[] files, IReadOnlyList<Map> maps)

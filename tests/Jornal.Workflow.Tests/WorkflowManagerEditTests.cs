@@ -24,9 +24,44 @@ public sealed class WorkflowManagerEditTests
         Assert.Equal(original.TechnologistId, f.Model.CurrentEmployee!.Id); Assert.False(f.Model.HasPendingEdits);
         Assert.Empty(f.Model.ManagerSuggestions); Assert.Equal(original.Version + 1, order.Version);
         Assert.Equal(preferencesBytes, await File.ReadAllBytesAsync(preferencesPath, TestContext.Current.CancellationToken));
-        f.Model.ManagerName = " вАхРеЕвА "; await f.Model.SaveHeaderCommand.ExecuteAsync(null); Assert.Null(f.Model.Error);
-        Assert.Equal(after.Version, (await f.Store.ReadAsync(TestContext.Current.CancellationToken)).Version);
+        f.Model.ManagerName = " ВАХРЕЕВА "; Assert.True(f.Model.CanSaveHeader);
+        await f.Model.SaveHeaderCommand.ExecuteAsync(null); Assert.Null(f.Model.Error);
+        var corrected = await f.Store.ReadAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(after.Version + 1, corrected.Version);
+        Assert.Equal(after.Orders.Single().Version, corrected.Orders.Single().Version);
+        Assert.Equal(manager with { Name = "ВАХРЕЕВА" }, Assert.Single(corrected.Employees, e => e.Id == manager.Id));
+        Assert.Equal(after.Employees.Length, corrected.Employees.Length);
         Assert.False(f.Model.HasPendingEdits);
+    }
+
+    [Fact]
+    public async Task CaseCorrectionRefreshesOtherCardsAndReplacingManagerOnlyChangesTheSelectedOrder()
+    {
+        using var f = new ProjectFixture(); await f.InitializeAsync();
+        var token = TestContext.Current.CancellationToken;
+        var first = f.Model.SelectedOrder!.Order;
+        var actor = f.Model.CurrentEmployee!.Id;
+        var other = await f.Store.CreateOrderFromNamesAsync("Иванов", "Другой заказчик", actor, DateTimeOffset.UtcNow, token);
+        await f.Model.ReloadCommand.ExecuteAsync(null);
+        f.Model.SelectedOrder = f.Model.Orders.Single(o => o.Order.Id == other.OrderId);
+        f.Model.Blcb = "Черновик БЛЦБ";
+        f.Model.SelectedOrder = f.Model.Orders.Single(o => o.Order.Id == first.Id);
+
+        f.Model.ManagerName = "ИВАНОВ";
+        await f.Model.SaveHeaderCommand.ExecuteAsync(null); Assert.Null(f.Model.Error);
+        Assert.All(f.Model.Orders, row => Assert.Equal("ИВАНОВ", row.Manager));
+        f.Model.SelectedOrder = f.Model.Orders.Single(o => o.Order.Id == other.OrderId);
+        Assert.Equal("ИВАНОВ", f.Model.ManagerName); Assert.Equal("Черновик БЛЦБ", f.Model.Blcb);
+        f.Model.ManagerName = "Сидоров";
+        await f.Model.SaveHeaderCommand.ExecuteAsync(null); Assert.Null(f.Model.Error);
+
+        var saved = await f.Store.ReadAsync(token);
+        var original = Assert.Single(saved.Orders, o => o.Id == first.Id);
+        var changed = Assert.Single(saved.Orders, o => o.Id == other.OrderId);
+        Assert.Equal(first.ManagerId, original.ManagerId);
+        Assert.Equal("ИВАНОВ", Assert.Single(saved.Employees, e => e.Id == original.ManagerId).Name);
+        Assert.Equal("Сидоров", Assert.Single(saved.Employees, e => e.Id == changed.ManagerId).Name);
+        Assert.Equal("Черновик БЛЦБ", changed.Blcb);
     }
 
     [Fact]

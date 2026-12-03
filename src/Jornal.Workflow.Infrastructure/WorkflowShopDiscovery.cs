@@ -55,7 +55,8 @@ public static class WorkflowShopDiscovery
 
     internal static async Task<ShopProjectFiles> DiscoverProjectAsync(CuttingProject project, WorkflowMachine machine,
         string destination, bool hasBending, CancellationToken token, IWorkflowWordMapEditor? word = null,
-        Dictionary<string, WordMapReference[]?>? hansCache = null, IProgress<WorkflowShopProgress>? progress = null, bool mapsOnly = false)
+        Dictionary<string, WordMapReference[]?>? hansCache = null, IProgress<WorkflowShopProgress>? progress = null, bool mapsOnly = false,
+        IReadOnlySet<string>? excludedCards = null)
     {
         var rule = MachineRule(machine);
         if (project.NativePath is null || !Path.IsPathFullyQualified(project.NativePath))
@@ -71,7 +72,8 @@ public static class WorkflowShopDiscovery
             var programExtension = extensions[0];
             if (mapsOnly) extensions = [extensions[1]];
             var files = new List<ShopFile>();
-            var candidates = ShopFileSystem.CandidateFiles(folder, extensions).Take(2001).ToArray();
+            var candidates = (mapsOnly && rule == Rule.Hans ? WorkflowManagerMapBundle.CardFiles(folder, excludedCards) :
+                ShopFileSystem.CandidateFiles(folder, extensions)).Take(2001).ToArray();
             if (candidates.Length > 2000) throw new WorkflowValidationException("Слишком много кандидатов в одной рабочей папке. Проверьте путь проекта.");
             if (rule == Rule.Hans) candidates = WorkflowHansShopMaps.WithoutPairedGnf(candidates);
             foreach (var file in candidates.Order(StringComparer.Ordinal))
@@ -203,6 +205,11 @@ public static class WorkflowShopDiscovery
     {
         if (new FileInfo(path).Length > 50 * 1024 * 1024) throw new WorkflowValidationException("Карта больше 50 МБ. Сохраните карты меньшего размера и обновите подбор.");
         using var pdf = PdfDocument.Open(path);
+        return ReadMap(pdf, token);
+    }
+
+    internal static SourceDocument ReadMap(PdfDocument pdf, CancellationToken token)
+    {
         if (pdf.NumberOfPages > 100) throw new WorkflowValidationException("В PDF больше 100 страниц. Разделите карты на несколько PDF и обновите подбор.");
         var pages = new List<PdfPage>();
         foreach (var page in pdf.GetPages())
@@ -239,7 +246,7 @@ public static class WorkflowShopDiscovery
         IsBankDetails(document) || IsUnrelatedBlockDocument(document) ||
         ForeignReferences(document, project) is { } references && !references.Select(Key).Intersect(programs.Select(Key)).Any();
 
-    internal static BlockMapLinks? BlockReferences(SourceDocument document, CuttingProject project, Rule rule)
+    internal static BlockMapLinks? BlockReferences(SourceDocument document, CuttingProject project, Rule rule, bool forShop = true)
     {
         var refs = new List<string>();
         var unnamed = false;
@@ -254,7 +261,7 @@ public static class WorkflowShopDiscovery
             found = true;
             var cnc = BlockProgramReference(page);
             if (cnc is null) { unnamed = true; continue; }
-            if (!cnc.EndsWith(extension, StringComparison.OrdinalIgnoreCase)) return null;
+            if (forShop && !cnc.EndsWith(extension, StringComparison.OrdinalIgnoreCase)) return null;
             refs.Add(cnc);
         }
         return found ? new(refs.DistinctBy(Key).ToArray(), unnamed) : null;

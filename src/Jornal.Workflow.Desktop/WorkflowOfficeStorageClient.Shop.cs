@@ -266,12 +266,13 @@ internal sealed partial class WorkflowOfficeStorageClient
         }, token);
     }
 
-    private async Task<ProjectManifest> ReadShopManifestAsync(WorkflowOrder order, Guid projectId, CancellationToken token, bool requireLease = false)
+    private async Task<ProjectManifest> ReadShopManifestAsync(WorkflowOrder order, Guid projectId, CancellationToken token,
+        bool requireLease = false, bool workingFiles = false)
     {
         using var request = Request(HttpMethod.Get, ProjectRoute(order.Id, projectId) + "/shop-sources?version=" +
             order.Version.ToString(CultureInfo.InvariantCulture));
         if (requireLease) AddShopLease(request, order.Id, required: true);
-        var manifest = await SendProjectJsonAsync<ProjectManifest>(request, token);
+        var manifest = await SendProjectJsonAsync<ProjectManifest>(request, token, workingFiles);
         ValidateManifest(manifest);
         return manifest;
     }

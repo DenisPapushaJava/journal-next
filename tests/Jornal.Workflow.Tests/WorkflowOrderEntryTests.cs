@@ -11,6 +11,45 @@ public sealed class WorkflowOrderEntryTests
     private static WorkflowPreferencesStore Preferences(ProjectFixture f) => new(Path.Combine(f.DirectoryPath, "preferences.json"));
 
     [Fact]
+    public async Task CaseOnlyCustomerEditUpdatesSharedNameWithoutAddingRecordsOrLosingDrafts()
+    {
+        using var f = new ProjectFixture(); await f.InitializeAsync();
+        var token = TestContext.Current.CancellationToken;
+        var first = f.Model.SelectedOrder!.Order;
+        var original = f.Model.OrderCustomerName;
+        var corrected = original.ToUpperInvariant();
+        var actor = f.Model.CurrentEmployee!.Id;
+        var other = await f.Store.CreateOrderFromNamesAsync("Иванов", original, actor, DateTimeOffset.UtcNow, token);
+        await f.Model.ReloadCommand.ExecuteAsync(null);
+        f.Model.SelectedOrder = f.Model.Orders.Single(o => o.Order.Id == other.OrderId);
+        f.Model.Blcb = "Черновик БЛЦБ";
+        f.Model.SelectedOrder = f.Model.Orders.Single(o => o.Order.Id == first.Id);
+
+        f.Model.OrderCustomerName = corrected;
+        Assert.True(f.Model.CanSaveHeader);
+        await f.Model.SaveHeaderCommand.ExecuteAsync(null);
+        Assert.Null(f.Model.Error);
+        var saved = await f.Store.ReadAsync(token);
+        Assert.Equal(other.Workspace.Customers.Length, saved.Customers.Length);
+        var customer = Assert.Single(saved.Customers, c => c.Name.Equals(original, StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(first.CustomerId, customer.Id); Assert.Equal(corrected, customer.Name);
+        Assert.Equal(corrected, f.Model.SelectedOrder!.Customer);
+        Assert.Equal(first.ReferenceNumber, f.Model.SelectedOrder.Order.ReferenceNumber);
+        Assert.Equal(customer.Id, f.Model.SelectedOrder.Order.CustomerId);
+        Assert.Equal(first.CustomerId, saved.Orders.Single(o => o.Id == other.OrderId).CustomerId);
+
+        var created = await f.Store.CreateOrderFromNamesAsync("Иванов", original, actor, DateTimeOffset.UtcNow, token);
+        Assert.Equal(customer.Id, created.Workspace.Orders.Single(o => o.Id == created.OrderId).CustomerId);
+        f.Model.SelectedOrder = f.Model.Orders.Single(o => o.Order.Id == other.OrderId);
+        Assert.Equal(corrected, f.Model.OrderCustomerName); Assert.Equal("Черновик БЛЦБ", f.Model.Blcb);
+        await f.Model.SaveHeaderCommand.ExecuteAsync(null);
+        Assert.Null(f.Model.Error); Assert.Equal(first.CustomerId, f.Model.SelectedOrder!.Order.CustomerId);
+        var after = await f.Store.ReadAsync(token);
+        Assert.Equal(saved.Customers.Length, after.Customers.Length);
+        Assert.Equal(corrected, after.Customers.Single(c => c.Id == customer.Id).Name);
+    }
+
+    [Fact]
     public async Task PersonalListsNormalizeAndPersistWithoutChangingWorkspaceOrLearningFromOrders()
     {
         using var f = new ProjectFixture(); await f.InitializeAsync();

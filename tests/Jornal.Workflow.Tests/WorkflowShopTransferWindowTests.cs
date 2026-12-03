@@ -6,7 +6,9 @@ using Avalonia.Input;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using Jornal.Workflow.Core;
 using Jornal.Workflow.Desktop;
+using Jornal.Workflow.Infrastructure;
 using Xunit;
 
 namespace Jornal.Workflow.Tests;
@@ -132,7 +134,78 @@ public sealed class WorkflowShopTransferWindowTests
         var model = new WorkflowShopTransferViewModel(f.ShopRoot, "test-db", f.Order, f.Book, _ => Task.CompletedTask, _ => Task.CompletedTask);
         await model.RefreshAsync(); var project = Assert.Single(model.Projects);
         Assert.False(model.CanCopy); Assert.True(project.HasSelectionHelp); Assert.Contains("Обновить подбор", project.SelectionHelp);
+        Assert.Contains("Не найдены УП .gnc", model.InputSummary);
+        Assert.Contains("Не найдены карты раскроя .doc", model.InputSummary);
+        Assert.False(project.CanReviewSelection);
         Assert.False(Directory.Exists(f.ShopRoot));
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreviewGroupsMissingProgramsAndMapsAndClearsHintsAfterRefresh(bool dark)
+    {
+        using var f = new ShopFixture();
+        var first = f.Project;
+        CuttingProject AddProject(string name)
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(f.Root, name)).FullName;
+            var path = Path.Combine(folder, "рабочий.rcam");
+            File.WriteAllText(path, "project");
+            return first with { Id = Guid.NewGuid(), ItemId = Guid.NewGuid(), Name = name, NativePath = path };
+        }
+        var second = AddProject("10 мм 2026-10-26-101508--ЛАЗЕР");
+        var third = AddProject("12 мм 2026-10-26-101509--ЛАЗЕР");
+        var members = new[] { first, second, third };
+        var order = f.Order with
+        {
+            Projects = members,
+            Items = members.Select((p, index) => new WorkflowOrderItem(p.ItemId, index + 1, p.Id)).ToArray(),
+            Specifications = members.Select(p => f.Order.Specifications.Single() with { Id = p.Id }).ToArray()
+        };
+        string FileIn(CuttingProject project, string name) => Path.Combine(Path.GetDirectoryName(project.NativePath!)!, name);
+        File.Delete(FileIn(first, "Лист.cnc"));
+        foreach (var project in new[] { first, second }) ShopSigningTestData.WriteBlockMap(project, FileIn(project, "Карта.pdf"));
+        await File.WriteAllTextAsync(FileIn(third, "Лист.cnc"), "UP", Token);
+        var model = new WorkflowShopTransferViewModel(f.ShopRoot, "test-db", order, f.Book, _ => Task.CompletedTask,
+            _ => throw new InvalidOperationException("No clipboard writes during file discovery"));
+        var window = new WorkflowShopTransferWindow(false)
+        {
+            DataContext = model, Width = 800, Height = 540, RequestedThemeVariant = dark ? ThemeVariant.Dark : ThemeVariant.Light
+        };
+        try
+        {
+            window.Show(); await model.RefreshAsync(); Pump();
+            var summary = window.FindControl<TextBlock>("ShopInputSummary")!;
+            Assert.True(summary.IsEffectivelyVisible);
+            var groups = summary.Text!.Split("\n\n");
+            Assert.Equal(2, groups.Length);
+            Assert.StartsWith("Не найдены УП .cnc", groups[0]);
+            Assert.Contains(first.Name, groups[0]); Assert.Contains(second.Name, groups[0]); Assert.DoesNotContain(third.Name, groups[0]);
+            Assert.StartsWith("Не найдены карты раскроя .pdf", groups[1]); Assert.Contains(third.Name, groups[1]);
+            Assert.Equal("В цех ничего не передано.", model.Status);
+            Assert.False(window.FindControl<CheckBox>("ShopReviewed")!.IsEffectivelyVisible);
+            Assert.False(model.CanCopy); Assert.False(Directory.Exists(f.ShopRoot));
+            InWindow(window.FindControl<Button>("ShopCopy")!, window); InWindow(window.FindControl<Button>("ShopClose")!, window);
+
+            foreach (var project in new[] { first, second }) await File.WriteAllTextAsync(FileIn(project, "Лист.cnc"), "UP", Token);
+            ShopSigningTestData.WriteBlockMap(third, FileIn(third, "Карта.pdf"));
+            await model.RefreshAsync(); Pump();
+            Assert.False(summary.IsEffectivelyVisible); Assert.True(model.CanStartAutomatically);
+            Assert.False(Directory.Exists(f.ShopRoot));
+        }
+        finally { WorkflowTestWindows.Close(window); }
+    }
+
+    [Fact]
+    public async Task UnavailableOfficeProgramIsNotReportedAsMissing()
+    {
+        using var f = new ShopFixture("HansLaser"); File.Delete(Path.Combine(f.Source, "Лист.GNC"));
+        var plan = Assert.Single(await f.Discover());
+        var choice = new WorkflowShopProjectChoice(plan, null, null, unavailable: ["Лист.GNC"]);
+        Assert.Contains("Не удалось прочитать УП .gnc", choice.SelectionHelp);
+        Assert.DoesNotContain("Не найдены", choice.SelectionHelp);
+        Assert.False(choice.CanCopy); Assert.False(choice.CanReviewSelection);
     }
 
     private static void Pump() => Dispatcher.UIThread.RunJobs();

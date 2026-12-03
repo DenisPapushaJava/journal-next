@@ -220,8 +220,14 @@ public sealed class WorkflowResultWorkspaceTests
             Frame(window, $"result-focus-{width}-{dark}");
             Assert.False(window.FindControl<Button>("OpenWorkflowResult")!.IsEffectivelyVisible);
             Assert.False(window.FindControl<Button>("CopyWorkflowResultCompact")!.IsEffectivelyVisible);
-            foreach (var name in new[] { "GenerateWorkflowResult", "CopyWorkflowResult", "ClearWorkflowResult", "WorkflowResultFontSize", "WorkflowResultColor" })
+            foreach (var name in new[] { "GenerateWorkflowResult", "CopyWorkflowResult", "OpenWorkflowLetterAttachments", "ClearWorkflowResult", "WorkflowResultFontSize", "WorkflowResultColor" })
             { var c = window.FindControl<Control>(name)!; var b = Bounds(c, window); Assert.True(b.Left >= Bounds(toolbar, window).Left && b.Right <= Bounds(toolbar, window).Right); }
+            var attachments = window.FindControl<Button>("OpenWorkflowLetterAttachments")!;
+            var attachmentsBounds = Bounds(attachments, window);
+            Assert.True(attachments.IsEffectivelyVisible && attachments.IsEnabled);
+            Assert.Same(toolbar, attachments.Parent);
+            Assert.True(attachmentsBounds.Left >= Bounds(window.FindControl<Button>("CopyWorkflowResult")!, window).Right);
+            Assert.True(attachmentsBounds.Right <= Bounds(window.FindControl<Button>("ClearWorkflowResult")!, window).Left);
             var geometry = Geometry(window);
             window.FindControl<ComboBox>("WorkflowResultFontSize")!.SelectedItem = 14m; Pump();
             var color = window.FindControl<Button>("WorkflowResultColor")!; Click(color); Assert.True(color.Flyout!.IsOpen);

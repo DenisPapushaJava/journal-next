@@ -60,23 +60,28 @@ public sealed class ProjectMaintenanceWindowTests
             await Until(() => !f.Model.IsBusy && !f.Model.Projects[0].Project.HasPlannedBending);
             Assert.True(Directory.Exists(bendingFolder));
 
-            // Files appeared since creation: the actual save is blocked, with a modal and preserved input.
             await ProjectFixture.WriteAsync(updated);
+            var reportPath = ProjectFixture.ReportPath(updated);
+            var reportBytes = await File.ReadAllBytesAsync(reportPath, TestContext.Current.CancellationToken);
             actions = RowActions(window); Click(actions);
             Click(((MenuFlyout)actions.Flyout!).Items.OfType<MenuItem>().Single(i => Equals(i.Header, "Изменить параметры…")));
             editor = Assert.IsType<WorkflowProjectEditorWindow>(Assert.Single(window.OwnedWindows));
             model = Assert.IsType<WorkflowProjectEditorViewModel>(editor.DataContext); model.Thickness = "10"; Pump();
+            var collision = Path.Combine(Path.GetDirectoryName(updated.NativePath!)!, Path.GetFileName(model.PreviewPath));
+            await File.WriteAllTextAsync(collision, "Существующий файл", TestContext.Current.CancellationToken);
             Click(editor.FindControl<Button>("SaveWorkflowProjectParameters")!); await Until(() => editor.OwnedWindows.Count == 1);
             var failure = Assert.IsType<WorkflowProjectActionWindow>(Assert.Single(editor.OwnedWindows));
             Assert.Equal("Не удалось изменить проект", failure.Title);
-            Assert.Contains("рабочие файлы", failure.FindControl<TextBlock>("ActionMessage")!.Text);
+            Assert.Contains(Path.GetFileName(collision), failure.FindControl<TextBlock>("ActionMessage")!.Text);
             Assert.Equal("Вернуться к редактированию", failure.FindControl<JournalButton>("CancelProjectAction")!.Label);
             SaveFrame(failure, "blocked", dark, width);
             failure.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null); Pump();
             Assert.Empty(editor.OwnedWindows); Assert.True(editor.IsVisible); Assert.Equal("10", model.Thickness); Assert.True(model.CanEdit);
-            File.Delete(ProjectFixture.ReportPath(updated));
+            File.Delete(collision);
             Click(editor.FindControl<Button>("SaveWorkflowProjectParameters")!); await Until(() => window.OwnedWindows.Count == 0);
             updated = Assert.Single(f.Model.Projects).Project; Assert.StartsWith("10 мм ", updated.Name);
+            var movedReport = Path.Combine(Path.GetDirectoryName(updated.NativePath!)!, Path.GetFileName(reportPath));
+            Assert.Equal(reportBytes, await File.ReadAllBytesAsync(movedReport, TestContext.Current.CancellationToken));
 
             Click(RowCheck(window)); await Until(() => !f.Model.IsBusy);
             Assert.False(Assert.Single(f.Model.Projects).IsIncluded); Assert.Contains("Исключён", f.Model.Projects[0].State);

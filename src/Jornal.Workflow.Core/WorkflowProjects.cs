@@ -63,14 +63,18 @@ public static class WorkflowProjectNames
         if (separator < 17 || !DateTime.TryParseExact(project.Name.AsSpan(separator - 17, 17),
                 "yyyy-MM-dd-HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
             throw new WorkflowValidationException("Не удалось определить исходную дату-время из имени проекта. Автоматическое переименование недоступно.");
-        return Name(machine, thickness, project.Name.Substring(separator - 17, 17));
+        var keepCyrillicAwjcUnits = project.ImportProfile == "waterjet-awjc/v1" &&
+            project.Name.AsSpan(0, separator - 17).TrimEnd().EndsWith("мм", StringComparison.OrdinalIgnoreCase);
+        return Name(machine, thickness, project.Name.Substring(separator - 17, 17), keepCyrillicAwjcUnits);
     }
 
-    private static string Name(WorkflowMachine machine, decimal thickness, string timestamp) =>
+    private static string Name(WorkflowMachine machine, decimal thickness, string timestamp, bool keepCyrillicAwjcUnits = false)
+    {
+        var latinUnits = machine.ImportProfile == "hans-pdf/v1" || machine.ImportProfile == "waterjet-awjc/v1" && !keepCyrillicAwjcUnits;
         // Vintech removes decimal points from project names; use a comma consistently for every machine.
-        (machine.ImportProfile is null ? "" : thickness.ToString("0.############################", CultureInfo.GetCultureInfo("ru-RU")) +
-        (machine.ImportProfile == "hans-pdf/v1" ? " mm " : " мм ")) +
-        timestamp + "--" + Tag(machine);
+        return (machine.ImportProfile is null ? "" : thickness.ToString("0.############################", CultureInfo.GetCultureInfo("ru-RU")) +
+            (latinUnits ? " mm " : " мм ")) + timestamp + "--" + Tag(machine);
+    }
 }
 
 public static partial class WorkflowProjects

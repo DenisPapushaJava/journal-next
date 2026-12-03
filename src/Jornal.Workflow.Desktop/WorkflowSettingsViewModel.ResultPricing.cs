@@ -10,7 +10,11 @@ public partial class WorkflowSettingsViewModel
     private bool _loadingResultPricing;
     private bool _managerMapsAsPdf;
     private bool _originalManagerMapsAsPdf;
-    private bool HasManagerMapFormatChanges => _managerMapsAsPdf != _originalManagerMapsAsPdf;
+    private bool _originalZipLetterAttachments;
+    [ObservableProperty] private bool _zipLetterAttachments;
+    partial void OnZipLetterAttachmentsChanged(bool value) => InputChanged();
+    private bool HasLetterFileChanges => _managerMapsAsPdf != _originalManagerMapsAsPdf ||
+        ZipLetterAttachments != _originalZipLetterAttachments;
     public bool ManagerMapsDoc
     {
         get => !_managerMapsAsPdf;
@@ -27,13 +31,14 @@ public partial class WorkflowSettingsViewModel
         _managerMapsAsPdf = asPdf;
         OnPropertyChanged(nameof(ManagerMapsDoc)); OnPropertyChanged(nameof(ManagerMapsPdf)); InputChanged();
     }
-    private async Task SaveManagerMapFormatAsync(CancellationToken token)
+    private async Task SaveLetterFileSettingsAsync(CancellationToken token)
     {
-        Error = await Journal.SaveManagerMapFormatAsync(_managerMapsAsPdf, token);
+        Error = await Journal.SaveLetterFileSettingsAsync(_managerMapsAsPdf, ZipLetterAttachments, token);
         if (Error is not null) return;
         _originalManagerMapsAsPdf = _managerMapsAsPdf;
+        _originalZipLetterAttachments = ZipLetterAttachments;
         Changed();
-        const string message = "Формат карт для менеджера сохранён.";
+        const string message = "Настройки файлов для письма сохранены.";
         Status = Status is null ? message : Status + " " + message;
     }
     [ObservableProperty] private bool _useResultMinimum;

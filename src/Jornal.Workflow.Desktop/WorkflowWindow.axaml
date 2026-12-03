@@ -301,7 +301,19 @@
                 </StackPanel>
               </DataTemplate></DataGridTemplateColumn.CellTemplate>
             </DataGridTemplateColumn>
-            <DataGridTextColumn CellTheme="{StaticResource WorkflowNumericCell}" Header="Резка, ₽" Binding="{Binding Total}" Width="110" />
+            <DataGridTemplateColumn CellTheme="{StaticResource WorkflowTabularCell}" Header="Резка, ₽" Width="110" SortMemberPath="Total">
+              <DataGridTemplateColumn.CellTemplate><DataTemplate x:DataType="vm:WorkflowOrderRow">
+                <Grid ColumnDefinitions="*,28" ColumnSpacing="4">
+                  <TextBlock Text="{Binding Total}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip.Tip="{Binding Total}" />
+                  <Button x:Name="WorkflowOrderRowActions" Grid.Column="1" Classes="command" Width="28" Height="28" MinHeight="28" Padding="0"
+                          VerticalAlignment="Center" IsVisible="{Binding !IsMissing}" Click="OnOrderRowActions"
+                          IsEnabled="{Binding $parent[DataGrid].((vm:WorkflowViewModel)DataContext).CanUse}"
+                          ToolTip.Tip="Действия с заявкой" AutomationProperties.Name="Действия с заявкой">
+                    <TextBlock Text="⋮" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                  </Button>
+                </Grid>
+              </DataTemplate></DataGridTemplateColumn.CellTemplate>
+            </DataGridTemplateColumn>
           </DataGrid.Columns>
         </DataGrid>
         <StackPanel IsVisible="{Binding IsOrderListEmpty}" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="12,64,12,12" Spacing="8" MaxWidth="300">
@@ -418,16 +430,16 @@
         </StackPanel>
         <Expander x:Name="OrderHeaderExpander" Grid.Row="2" HorizontalAlignment="Stretch" Background="{DynamicResource JournalSurface}" Header="{Binding HeaderSummary}" IsEnabled="{Binding IsCurrentOrderActive}">
           <Border Classes="panel" Padding="12">
-            <Grid RowDefinitions="Auto,4,Auto">
+            <Grid RowDefinitions="Auto,4,Auto" ColumnSpacing="12">
               <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" MaxWidth="320" /><ColumnDefinition Width="12" />
-                <ColumnDefinition Width="*" MaxWidth="320" /><ColumnDefinition Width="12" />
-                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" MaxWidth="320" /><ColumnDefinition Width="*" MaxWidth="320" />
+                <ColumnDefinition Width="0.75*" MaxWidth="240" /><ColumnDefinition Width="Auto" />
               </Grid.ColumnDefinitions>
-              <TextBlock Text="Менеджер" Classes="muted" /><TextBlock Grid.Column="2" Text="БЛЦБ" Classes="muted" />
-              <ui:EntrySuggestionComboBox x:Name="WorkflowManagerInput" Grid.Row="2" Value="{Binding ManagerName}" Suggestions="{Binding ManagerSuggestions}" HorizontalAlignment="Stretch" AutomationProperties.Name="Менеджер заявки" />
+              <TextBlock Text="Заказчик" Classes="muted" /><TextBlock Grid.Column="1" Text="Менеджер" Classes="muted" /><TextBlock Grid.Column="2" Text="БЛЦБ" Classes="muted" />
+              <ui:EntrySuggestionComboBox x:Name="WorkflowCustomerInput" Grid.Row="2" Value="{Binding OrderCustomerName}" Suggestions="{Binding CustomerSuggestions}" HorizontalAlignment="Stretch" AutomationProperties.Name="Заказчик заявки" />
+              <ui:EntrySuggestionComboBox x:Name="WorkflowManagerInput" Grid.Row="2" Grid.Column="1" Value="{Binding ManagerName}" Suggestions="{Binding ManagerSuggestions}" HorizontalAlignment="Stretch" AutomationProperties.Name="Менеджер заявки" />
               <TextBox Classes="tabular" x:Name="WorkflowBlcbInput" Grid.Row="2" Grid.Column="2" Text="{Binding Blcb, Mode=TwoWay}" HorizontalAlignment="Stretch" AutomationProperties.Name="Номер БЛЦБ" />
-              <ui:JournalButton x:Name="SaveWorkflowHeader" Grid.Row="2" Grid.Column="4" Label="Сохранить" Command="{Binding SaveHeaderCommand}" VerticalAlignment="Center" ToolTip.Tip="{Binding SaveHeaderHint}" ToolTip.ShowOnDisabled="True" />
+              <ui:JournalButton x:Name="SaveWorkflowHeader" Grid.Row="2" Grid.Column="3" Label="Сохранить" Command="{Binding SaveHeaderCommand}" VerticalAlignment="Center" ToolTip.Tip="{Binding SaveHeaderHint}" ToolTip.ShowOnDisabled="True" />
             </Grid>
           </Border>
         </Expander>
@@ -675,15 +687,23 @@
             </Grid>
           </TabItem>
           <TabItem Header="Результат">
-            <Grid x:Name="WorkflowResultWorkspace" Margin="0,8,0,0" RowDefinitions="Auto,8,*,24">
-              <Grid x:Name="WorkflowResultToolbar" ColumnDefinitions="Auto,8,Auto,8,Auto,*,72,4,Auto,8,32">
+              <Grid x:Name="WorkflowResultWorkspace" Margin="0,8,0,0" RowDefinitions="Auto,8,*,Auto">
+              <Grid x:Name="WorkflowResultToolbar" ColumnDefinitions="Auto,8,Auto,Auto,8,Auto,*,72,4,Auto,8,32">
                 <ui:JournalButton x:Name="GenerateWorkflowResult" Label="Пересчитать" Icon="list-checks" Click="OnCalculateOrder" IsEnabled="{Binding CanCalculateOrder}" ToolTip.Tip="{Binding CalculateOrderHint}" ToolTip.ShowOnDisabled="True" />
                 <ui:JournalButton x:Name="CopyWorkflowResult" Grid.Column="2" Label="Копировать" Icon="copy" Classes="primary" Click="OnCopyResult" IsEnabled="{Binding CanCopyResult}" ToolTip.Tip="{Binding CopyResultHint}" ToolTip.ShowOnDisabled="True" />
-                <ui:JournalButton x:Name="ClearWorkflowResult" Grid.Column="4" Label="Очистить" Icon="x" Command="{Binding ClearResultCommand}" IsEnabled="{Binding CanClearResult}" ToolTip.Tip="{Binding ClearResultHint}" ToolTip.ShowOnDisabled="True" />
-                <ComboBox x:Name="WorkflowResultFontSize" Grid.Column="6" ItemsSource="{Binding ResultFontSizes}" SelectedItem="{Binding ResultFontSizePoints, Mode=TwoWay}"
+                <Button x:Name="OpenWorkflowLetterAttachments" Grid.Column="3" Classes="command" Margin="8,0,0,0"
+                        IsEnabled="{Binding CanOpenLetterAttachments}" ToolTip.Tip="{Binding LetterAttachmentsHint}"
+                        ToolTip.ShowOnDisabled="True" AutomationProperties.Name="{Binding LetterAttachmentsCaption}" AutomationProperties.LiveSetting="Polite" Click="OnOpenLetterAttachments">
+                  <StackPanel Orientation="Horizontal" Spacing="8">
+                    <PathIcon Width="16" Height="16" Data="{StaticResource WorkflowFolderIcon}" />
+                    <TextBlock Text="{Binding LetterAttachmentsCaption}" VerticalAlignment="Center" />
+                  </StackPanel>
+                </Button>
+                <ui:JournalButton x:Name="ClearWorkflowResult" Grid.Column="5" Label="Очистить" Icon="x" Command="{Binding ClearResultCommand}" IsEnabled="{Binding CanClearResult}" ToolTip.Tip="{Binding ClearResultHint}" ToolTip.ShowOnDisabled="True" />
+                <ComboBox x:Name="WorkflowResultFontSize" Grid.Column="7" ItemsSource="{Binding ResultFontSizes}" SelectedItem="{Binding ResultFontSizePoints, Mode=TwoWay}"
                           Height="32" MinHeight="32" IsEnabled="{Binding CanEditResult}" AutomationProperties.Name="Размер шрифта результата" ToolTip.Tip="Размер шрифта для письма" />
-                <TextBlock Grid.Column="8" Text="пт" VerticalAlignment="Center" Classes="muted" />
-                <Button x:Name="WorkflowResultColor" Grid.Column="10" Width="32" Height="32" Padding="6" IsEnabled="{Binding CanEditResult}"
+                <TextBlock Grid.Column="9" Text="пт" VerticalAlignment="Center" Classes="muted" />
+                <Button x:Name="WorkflowResultColor" Grid.Column="11" Width="32" Height="32" Padding="6" IsEnabled="{Binding CanEditResult}"
                         ToolTip.Tip="{Binding ResultColorDescription}" AutomationProperties.Name="Цвет текста результата">
                   <Grid RowDefinitions="*,3" Width="16"><TextBlock Text="A" FontWeight="SemiBold" HorizontalAlignment="Center" /><Border Grid.Row="1" Background="{Binding ResultTextBrush}" CornerRadius="1" /></Grid>
                   <Button.Flyout>
@@ -727,7 +747,7 @@
                   </TextBox.ContextFlyout>
                 </TextBox>
               </Border>
-              <Grid Grid.Row="3" ColumnDefinitions="*,8,Auto">
+              <Grid Grid.Row="3" ColumnDefinitions="*,8,Auto" MinHeight="24">
                 <TextBlock x:Name="WorkflowResultStatus" Text="{Binding ResultStatus}" Classes="muted result-feedback" Classes.problem="{Binding HasResultStatusError}"
                            FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ResultStatus}" AutomationProperties.LiveSetting="Polite" />
                 <Button x:Name="UndoWorkflowResultClear" Grid.Column="2" Content="Отменить очистку" Classes="progress-link" Margin="0" Command="{Binding UndoClearResultCommand}" IsVisible="{Binding CanUndoClearResult}" />
@@ -739,7 +759,16 @@
         </TabControl>
         <Border x:Name="WorkflowOrderTotal" Grid.Row="6" Classes="panel" Padding="8">
           <Grid ColumnDefinitions="*,12,Auto,8,Auto,8,Auto,4,Auto" RowDefinitions="Auto,Auto,Auto,Auto">
-            <StackPanel Spacing="2"><TextBlock Classes="tabular" Text="{Binding TotalText}" FontWeight="SemiBold" TextWrapping="Wrap" /><WrapPanel>
+            <StackPanel Spacing="2">
+              <Grid ColumnDefinitions="Auto,*">
+                <TextBlock Classes="tabular" Text="{Binding TotalText}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                <Button x:Name="GoToWorkflowBeforeSendProblem" Grid.Column="1" IsVisible="{Binding HasCuttingTaskBeforeSendCaption}" IsEnabled="{Binding CanUse}"
+                        Click="OnGoToCuttingTaskProblem" Classes="progress-link" Margin="8,0,0,0" MinHeight="20" HorizontalAlignment="Left" VerticalAlignment="Center"
+                        ToolTip.Tip="{Binding CuttingTaskNotice}" AutomationProperties.Name="{Binding CuttingTaskNotice}">
+                  <TextBlock Text="{Binding CuttingTaskBeforeSendCaption}" TextTrimming="CharacterEllipsis" />
+                </Button>
+              </Grid>
+              <WrapPanel>
                 <TextBlock x:Name="WorkflowReportImportNotice" Text="{Binding AcceptedReportsCaption}" IsVisible="{Binding HasReportImportNotice}" Margin="0,0,10,0" FontSize="12" VerticalAlignment="Center" ToolTip.Tip="{Binding ReportImportNotice}" AutomationProperties.Name="{Binding ReportImportNotice}" />
                 <TextBlock x:Name="WorkflowCompleteness" Text="{Binding CompletenessCaption}" Classes="muted" Margin="0,0,10,0" VerticalAlignment="Center" ToolTip.Tip="{Binding ProjectsStatus}" />
                 <Button x:Name="WorkflowWaitingProjects" Content="{Binding WaitingProjectsCaption}" IsVisible="{Binding HasWaitingProjects}" Command="{Binding GoToWaitingProjectCommand}" Click="OnGoToProject" Classes="progress-link" />
@@ -785,7 +814,8 @@
             </ui:JournalButton>
             <StackPanel Grid.Row="1" Grid.ColumnSpan="9" IsVisible="{Binding IsCuttingTaskProblemVisible}" Spacing="4" Margin="0,6,0,0">
               <WrapPanel>
-                <TextBlock x:Name="WorkflowCuttingTaskNotice" Text="{Binding CuttingTaskNotice}" TextWrapping="Wrap" MaxWidth="440" VerticalAlignment="Center" FontSize="12" Margin="0,0,8,0" />
+                <TextBlock x:Name="WorkflowCuttingTaskNotice" Text="{Binding CuttingTaskNotice}" TextWrapping="Wrap" MaxWidth="440" VerticalAlignment="Center"
+                           FontSize="12" Margin="0,0,8,0" AutomationProperties.LiveSetting="Polite" />
                 <Button x:Name="GoToWorkflowCuttingTaskProblem" Content="{Binding CuttingTaskActionCaption}" IsVisible="{Binding CanGoToCuttingTaskProblem}" Click="OnGoToCuttingTaskProblem" Classes="progress-link" />
               </WrapPanel>
             </StackPanel>

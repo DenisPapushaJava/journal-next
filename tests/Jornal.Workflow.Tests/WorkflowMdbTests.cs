@@ -183,6 +183,27 @@ public sealed class WorkflowMdbTests
         var requests = memory.Requests.Count;
         await Assert.ThrowsAsync<WorkflowConflictException>(() => store.WriteOrderAsync(current.Id, current.Version, w => w, TestContext.Current.CancellationToken));
         Assert.Equal(requests + 1, memory.Requests.Count); // Reads once; never replays the conflicting write.
+
+        var target = memory.Book.Orders.Single(o => o.Id == first.OrderId);
+        var other = memory.Book.Orders.Single(o => o.Id == second.OrderId);
+        memory.Requests.Clear();
+        await store.WriteOrderAsync(target.Id, target.Version, w => WorkflowChanges.UpdateOrderFromManagerName(w, target.Id,
+            target.Version, "Менеджер", actor, target.Blcb, actor, At.AddMinutes(2), "Исправленный заказчик"), TestContext.Current.CancellationToken);
+        var patch = Assert.Single(memory.Requests, r => r.Operation == WorkflowAccessOperation.Apply).Patch!;
+        var customer = Assert.Single(patch.Catalog!.Customers, c => c.Name == "Исправленный заказчик");
+        var updated = Assert.Single(patch.Orders).Value!;
+        Assert.Equal(target.Id, updated.Id); Assert.Equal(target.ReferenceNumber, updated.ReferenceNumber); Assert.Equal(customer.Id, updated.CustomerId);
+        Assert.Equal(other, memory.Book.Orders.Single(o => o.Id == other.Id));
+
+        memory.Requests.Clear();
+        var corrected = customer.Name.ToUpperInvariant();
+        var result = await store.WriteOrderAsync(updated.Id, updated.Version, w => WorkflowChanges.UpdateOrderFromManagerName(w, updated.Id,
+            updated.Version, "Менеджер", actor, updated.Blcb, actor, At.AddMinutes(3), corrected), TestContext.Current.CancellationToken);
+        var spellingPatch = Assert.Single(memory.Requests, r => r.Operation == WorkflowAccessOperation.Apply).Patch!;
+        Assert.Empty(spellingPatch.Orders);
+        Assert.Equal(customer with { Name = corrected }, Assert.Single(spellingPatch.Catalog!.Customers, c => c.Id == customer.Id));
+        Assert.Equal(result.Customers.Length, patch.Catalog!.Customers.Length);
+        Assert.Equal(corrected, result.Customers.Single(c => c.Id == customer.Id).Name);
     }
     [Fact]
     public async Task UnknownCreateOutcomeIsNotRetriedAndF5RecoversTheOriginalId()

@@ -1,6 +1,7 @@
 using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
 using Jornal.Workflow.Core;
+using Jornal.Workflow.Infrastructure;
 using Xunit;
 
 namespace Jornal.Workflow.Tests;
@@ -8,6 +9,93 @@ namespace Jornal.Workflow.Tests;
 public sealed class WorkflowShopFolderAvailabilityTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CaseOnlyEditKeepsPublishedFolderForOpeningAndResending(bool editManager)
+    {
+        using var f = new ProjectFixture(); await WorkflowShopAutomationWindowTests.ReadyHans(f);
+        Assert.True((await f.Model.PrepareShopTransferAsync(_ => Task.CompletedTask))!.AllPrepared);
+        var old = Assert.IsType<string>(Assert.Single(f.Model.Projects).ShopFolderPath);
+        if (editManager) f.Model.ManagerName = f.Model.ManagerName.ToUpperInvariant();
+        else f.Model.OrderCustomerName = f.Model.OrderCustomerName.ToUpperInvariant();
+        await f.Model.SaveHeaderCommand.ExecuteAsync(null);
+        Assert.Null(f.Model.Error);
+        await f.Model.RefreshShopFolderAvailabilityAsync();
+        Assert.Equal(old, await f.Model.ShopFolderToOpenAsync(Assert.Single(f.Model.Projects), Token), ignoreCase: true);
+
+        var transfer = await f.Model.PrepareShopTransferAsync(_ => Task.CompletedTask, reviewOnly: true);
+        Assert.NotNull(transfer);
+        var choice = Assert.Single(transfer.Projects);
+        Assert.Equal(old, choice.Destination, ignoreCase: true);
+        Assert.True(Directory.Exists(choice.Destination));
+        if (transfer.HasExisting) transfer.AllowReplacement = true;
+        await transfer.CopyAsync();
+        Assert.True(transfer.AllPrepared, transfer.Error);
+        var managerFolder = Path.GetDirectoryName(Path.GetDirectoryName(old)!)!;
+        Assert.Single(Directory.EnumerateDirectories(managerFolder));
+        Assert.Single(Directory.EnumerateDirectories(Path.GetDirectoryName(managerFolder)!));
+    }
+
+    [AvaloniaFact]
+    public async Task ReplacingManagerKeepsRecordedFolderAndPlansUnderNewManager()
+    {
+        using var f = new ProjectFixture(); await WorkflowShopAutomationWindowTests.ReadyHans(f);
+        Assert.True((await f.Model.PrepareShopTransferAsync(_ => Task.CompletedTask))!.AllPrepared);
+        var row = Assert.Single(f.Model.Projects);
+        var old = Assert.IsType<string>(row.ShopFolderPath);
+        f.Model.ManagerName = "Другой менеджер";
+        await f.Model.SaveHeaderCommand.ExecuteAsync(null); Assert.Null(f.Model.Error);
+        await f.Model.RefreshShopFolderAvailabilityAsync(); Assert.Equal(old, await f.Model.ShopFolderToOpenAsync(row, Token));
+        var book = await f.Store.ReadAsync(Token);
+        var next = Assert.Single(WorkflowShopFolderPaths.Plan(f.Model.ShopRoot!, book.Orders.Single(), book.Employees, book.Customers, book.Machines));
+        Assert.Contains("Другой менеджер", next.Path);
+    }
+
+    [AvaloniaFact]
+    public async Task ChangingCustomerKeepsPublishedShopFolderAndPlansNextTransferUnderNewName()
+    {
+        using var f = new ProjectFixture(); await WorkflowShopAutomationWindowTests.ReadyHans(f);
+        Assert.True((await f.Model.PrepareShopTransferAsync(_ => Task.CompletedTask))!.AllPrepared);
+        var oldFolder = Assert.Single(f.Model.Projects).ShopFolderPath;
+        var before = (await f.Store.ReadAsync(Token)).Orders.Single();
+        f.Model.OrderCustomerName = "Другой заказчик";
+        await f.Model.SaveHeaderCommand.ExecuteAsync(null);
+        Assert.Null(f.Model.Error);
+        var workspace = await f.Store.ReadAsync(Token); var after = workspace.Orders.Single();
+        Assert.Equal(before.Id, after.Id); Assert.Equal(before.ReferenceNumber, after.ReferenceNumber);
+        Assert.NotEqual(before.CustomerId, after.CustomerId);
+        Assert.Equal(before.Projects.Single().NativePath, after.Projects.Single().NativePath);
+        Assert.Equal(before.Specifications.Single().Current, after.Specifications.Single().Current);
+        Assert.Equal(before.ShopHandoff, after.ShopHandoff);
+        var row = Assert.Single(f.Model.Projects); Assert.Equal(oldFolder, row.ShopFolderPath);
+        await Until(() => row.CanOpenShopFolder);
+        Assert.Equal(oldFolder, await f.Model.ShopFolderToOpenAsync(row, Token));
+        var next = WorkflowShopFolderPaths.Plan(f.Model.ShopRoot!, after, workspace.Employees, workspace.Customers, workspace.Machines).Single();
+        Assert.Contains("Другой заказчик", next.Path); Assert.NotEqual(oldFolder, next.Path); Assert.False(Directory.Exists(next.Path));
+
+        Assert.True(await f.Model.ClearShopHandoffAsync(f.Model.PrepareHandoffClear()!, Token));
+        await f.Model.ReloadCommand.ExecuteAsync(null);
+        row = Assert.Single(f.Model.Projects);
+        await f.Model.RefreshShopFolderAvailabilityAsync();
+        Assert.False(row.HasShopHandoff);
+        Assert.Equal(oldFolder, await f.Model.ShopFolderToOpenAsync(row, Token));
+
+        var managerFolder = Path.GetDirectoryName(Path.GetDirectoryName(oldFolder!)!)!;
+        var otherFolder = Path.Combine(managerFolder, next.OrderFolderPrefix + "Другая копия", Path.GetFileName(oldFolder!));
+        Directory.CreateDirectory(otherFolder);
+        var oldReceipt = Path.Combine(oldFolder!, ".journal-next-task.json");
+        var otherReceipt = Path.Combine(otherFolder, ".journal-next-task.json");
+        var receipt = await File.ReadAllTextAsync(oldReceipt, Token);
+        await File.WriteAllTextAsync(otherReceipt, receipt.Replace(before.Id.ToString("D"), Guid.NewGuid().ToString("D")), Token);
+        await f.Model.RefreshShopFolderAvailabilityAsync();
+        Assert.Equal(oldFolder, await f.Model.ShopFolderToOpenAsync(row, Token));
+
+        File.Copy(oldReceipt, otherReceipt, overwrite: true);
+        await f.Model.RefreshShopFolderAvailabilityAsync();
+        Assert.False(row.CanOpenShopFolder);
+    }
+
     [AvaloniaFact]
     public async Task MissingFolderDisablesButtonCopyEnablesItAndF5RestoresOrRemovesAvailability()
     {

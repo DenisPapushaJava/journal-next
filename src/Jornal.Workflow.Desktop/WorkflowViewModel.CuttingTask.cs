@@ -55,6 +55,8 @@ public partial class WorkflowViewModel
     public bool HasCuttingTaskCopyFeedback => IsCuttingTaskVisible && HasCuttingTaskText && ShopTransfer is null &&
         (_cuttingTaskCopyError is not null || HasCurrentCuttingTaskCopy);
     public bool IsCuttingTaskProblemVisible => IsCuttingTaskVisible && TaskPreview.Problem is not null;
+    public string? CuttingTaskBeforeSendCaption => !IsCuttingTaskVisible && IsCurrentOrderActive ? TaskPreview.Problem?.BeforeSendCaption : null;
+    public bool HasCuttingTaskBeforeSendCaption => CuttingTaskBeforeSendCaption is not null;
     public bool CanGoToCuttingTaskProblem => TaskPreview.Problem is { Target: not CuttingTaskTarget.None };
     public string CuttingTaskNotice => TaskPreview.Problem?.Message ?? _cuttingTaskCopyError ??
         (string.IsNullOrWhiteSpace(CuttingTaskText) ? "Введите текст задания." :
@@ -92,7 +94,8 @@ public partial class WorkflowViewModel
         if (_cuttingTaskEdit is { } edit && (!ReferenceEquals(edit.Source, _store) || CurrentOrder?.Id != edit.OrderId))
         { _cuttingTaskEdit = null; _copiedCuttingTask = null; _cuttingTaskCopyError = null; }
         foreach (var name in new[] { nameof(CanCopyCuttingTask), nameof(CanOpenCuttingTaskText), nameof(CanEditCuttingTaskText), nameof(CanCopyCuttingTaskText), nameof(IsCuttingTaskTextStale), nameof(CanConfirmCuttingTaskText), nameof(IsCuttingTaskVisible), nameof(CuttingTaskText), nameof(HasCuttingTaskText),
-            nameof(CanSendToWork), nameof(CanRequestSendToWork), nameof(SendToWorkHint), nameof(HasCuttingTaskTextEdits), nameof(HasCuttingTaskCopyFeedback), nameof(IsCuttingTaskProblemVisible), nameof(CanGoToCuttingTaskProblem), nameof(CuttingTaskNotice), nameof(CuttingTaskActionCaption), nameof(HasShopTransfer), nameof(ShowShopTransferNotice) }) OnPropertyChanged(name);
+            nameof(CanSendToWork), nameof(CanRequestSendToWork), nameof(SendToWorkHint), nameof(HasCuttingTaskTextEdits), nameof(HasCuttingTaskCopyFeedback), nameof(IsCuttingTaskProblemVisible),
+            nameof(CuttingTaskBeforeSendCaption), nameof(HasCuttingTaskBeforeSendCaption), nameof(CanGoToCuttingTaskProblem), nameof(CuttingTaskNotice), nameof(CuttingTaskActionCaption), nameof(HasShopTransfer), nameof(ShowShopTransferNotice) }) OnPropertyChanged(name);
         ConfirmCuttingTaskTextCommand.NotifyCanExecuteChanged();
         NotifyActionAvailability();
     }

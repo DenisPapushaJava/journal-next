@@ -57,6 +57,34 @@ public partial class WorkflowWindow
         if (Model is not { CanGenerateResult: true } model || OwnedWindows.Count > 0) return;
         await GenerateResultAsync(model);
     }
+
+    private async void OnOpenLetterAttachments(object? sender, RoutedEventArgs e)
+    {
+        if (Model is not { CanOpenLetterAttachments: true } model || OwnedWindows.Count > 0) return;
+        var order = model.SelectedOrder?.Order.Id;
+        try
+        {
+            var path = await model.OpenLetterAttachmentsAsync(_lifetime.Token);
+            if (path is not null && IsVisible && ReferenceEquals(Model, model) && !await RevealLetterAttachmentsAsync(path) && model.SelectedOrder?.Order.Id == order)
+                model.SetResultFeedback("Не удалось открыть вложения. Проверьте доступ к папке заявки.", true);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (IsVisible && ReferenceEquals(Model, model) && model.SelectedOrder?.Order.Id == order)
+                model.SetResultFeedback("Не удалось открыть вложения. Проверьте доступ к папке заявки.", true);
+            Jornal.Infrastructure.Diagnostics.AppDiagnostics.Capture(Jornal.Infrastructure.Diagnostics.DiagnosticOperation.Unexpected, ex);
+        }
+    }
+
+    protected virtual Task<bool> RevealLetterAttachmentsAsync(string path)
+    {
+        if (!Path.GetExtension(path).Equals(".zip", StringComparison.OrdinalIgnoreCase)) return OpenFolderAsync(path);
+        if (!OperatingSystem.IsWindows()) return OpenFolderAsync(Path.GetDirectoryName(path)!);
+        var executable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+        using var explorer = System.Diagnostics.Process.Start(executable, $"/select,\"{path}\"");
+        return Task.FromResult(explorer is not null);
+    }
     private async Task GenerateResultAsync(WorkflowViewModel model, bool openResult = true)
     {
         try

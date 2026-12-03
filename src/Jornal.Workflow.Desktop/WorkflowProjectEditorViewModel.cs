@@ -45,7 +45,7 @@ public partial class WorkflowProjectEditorViewModel : ObservableObject
         }
     }
     public string Notice => _project.Rename is null
-        ? "Изменяются название проекта, папка и пустой файл заготовки. Дата-время и позиция сохраняются."
+        ? "Изменяются имя папки и пустой файл проекта. Остальные файлы сохраняются в этой папке."
         : "Переименование не завершено. Завершите его с указанными параметрами; программа проверит фактическое расположение файлов.";
     public IReadOnlyList<string> ThicknessSuggestions { get; private set; }
     private readonly CuttingRate[] _rates;

@@ -144,6 +144,42 @@ public static partial class WorkflowShopTransfer
     public static async Task<bool> HasOwnedDestinationAsync(ShopProjectFiles project, string sourceId, Guid orderId, CancellationToken token = default) =>
         await ReadReceiptAsync(project, sourceId, orderId, token) is not null;
 
+    public static async Task<string?> FindPreviousOwnedDestinationAsync(ShopProjectFiles project, string sourceId, Guid orderId,
+        string? orderFolderPrefix, CancellationToken token)
+    {
+        var orderFolder = Path.GetDirectoryName(project.Destination)!;
+        var managerFolder = Path.GetDirectoryName(orderFolder)!;
+        var machineFolder = Path.GetDirectoryName(managerFolder)!;
+        var projectFolder = Path.GetFileName(project.Destination);
+        var pattern = orderFolderPrefix is null ? Path.GetFileName(orderFolder) : orderFolderPrefix + "*";
+        ShopFileSystem.RequireOrdinaryPath(machineFolder);
+        var options = new EnumerationOptions { MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false };
+        string? found = null;
+        try
+        {
+            var managerFolders = Directory.EnumerateDirectories(machineFolder, Path.GetFileName(managerFolder), options);
+            var orderFolders = managerFolders.SelectMany(folder => Directory.EnumerateDirectories(folder, pattern, options));
+            foreach (var sibling in orderFolders)
+            {
+                token.ThrowIfCancellationRequested();
+                if (sibling == orderFolder) continue;
+                var candidate = Path.Combine(sibling, projectFolder);
+                if (!File.Exists(Path.Combine(candidate, ReceiptName))) continue;
+                try
+                {
+                    WorkflowShopFolderPaths.RequireSeparateFromProject(project.Project, candidate);
+                    if (!await HasOwnedDestinationAsync(project with { Destination = candidate }, sourceId, orderId, token).ConfigureAwait(false)) continue;
+                }
+                catch (Exception ex) when (ex is WorkflowValidationException or FileNotFoundException or DirectoryNotFoundException) { continue; }
+                if (found is not null)
+                    throw new WorkflowValidationException("Найдено несколько ранее переданных папок проекта. Проверьте их в папке цеха.");
+                found = candidate;
+            }
+        }
+        catch (DirectoryNotFoundException) { return null; }
+        return found;
+    }
+
     private static async Task<Target?> ReadTargetAsync(ShopProjectFiles project, string sourceId, Guid orderId, CancellationToken token,
         IProgress<WorkflowShopProgress>? details = null, WorkflowShopStage stage = WorkflowShopStage.Checking, List<FileStream>? held = null)
     {
@@ -275,6 +311,10 @@ public static partial class WorkflowShopTransfer
         foreach (var s in selections)
         {
             if (s.Project.Problem is not null) throw new WorkflowValidationException(s.Project.Problem);
+            var inputProblems = s.Project.InputProblems().ToArray();
+            if (inputProblems.Length > 0)
+                throw new WorkflowValidationException($"Проект «{s.Project.Project.Name}»: " +
+                    string.Join(" ", inputProblems.Select(issue => issue.Caption + ". " + issue.Action).Distinct()));
             if ((s.Project.NeedsReview || !s.Files.OrderBy(f => f.Name).SequenceEqual(s.Project.Files.Where(f => f.Suggested).OrderBy(f => f.Name))) && !s.Reviewed)
                 throw new WorkflowValidationException($"Проект «{s.Project.Project.Name}»: " +
                     (s.Project.ReviewReason ?? "Выбор файлов изменён.") + " Проверьте отмеченные УП и карты и подтвердите состав этого проекта.");
@@ -286,8 +326,12 @@ public static partial class WorkflowShopTransfer
                 throw new WorkflowValidationException($"Файл «{ignored.Name}» исключён из комплекта. {ignored.Reason}.");
             if (ShopTransferSelection.RequiredProgramProblem(s.Files) is { } programProblem)
                 throw new WorkflowValidationException($"Проект «{s.Project.Project.Name}»: {programProblem}");
-            if (!s.Files.Any(f => f.Kind == ShopFileKind.Program) || !s.Files.Any(f => f.Kind == ShopFileKind.Map) || s.Files.Any(f => f.Length == 0))
-                throw new WorkflowValidationException($"Проект «{s.Project.Project.Name}»: выберите непустые УП и карту раскроя.");
+            if (!s.Files.Any(f => f.Kind == ShopFileKind.Program))
+                throw new WorkflowValidationException($"Проект «{s.Project.Project.Name}»: отметьте УП для передачи.");
+            if (!s.Files.Any(f => f.Kind == ShopFileKind.Map))
+                throw new WorkflowValidationException($"Проект «{s.Project.Project.Name}»: отметьте карту раскроя для передачи.");
+            if (s.Files.FirstOrDefault(f => f.Length == 0) is { } empty)
+                throw new WorkflowValidationException($"Проект «{s.Project.Project.Name}»: файл «{empty.Name}» пуст. Сохраните его заново и обновите подбор.");
             var sources = selections.Select(p => Path.GetDirectoryName(p.Project.Project.NativePath!)!);
             if (!ShopFileSystem.Under(s.Project.Destination, root) || ShopFileSystem.PathComparer.Equals(s.Project.Destination, root) ||
                 sources.Any(source => ShopFileSystem.Under(s.Project.Destination, source) || ShopFileSystem.Under(source, s.Project.Destination)))
@@ -533,7 +577,7 @@ public static partial class WorkflowShopTransfer
             throw new WorkflowValidationException("Содержимое ГИБКИ изменилось. Обновите подбор перед копированием.");
     }
 
-    private static async Task CopyFileAsync(string source, string output, ShopTreeFile expected, CancellationToken token)
+    internal static async Task CopyFileAsync(string source, string output, ShopTreeFile expected, CancellationToken token)
     {
         ShopFileSystem.RequireOrdinaryPath(source);
         await using (var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan))

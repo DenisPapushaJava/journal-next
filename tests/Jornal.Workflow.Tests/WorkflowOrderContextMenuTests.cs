@@ -31,7 +31,7 @@ public sealed class WorkflowOrderContextMenuTests
 
     [AvaloniaTheory]
     [InlineData(false, 1180)] [InlineData(true, 1180)] [InlineData(false, 1366)] [InlineData(true, 1366)]
-    public async Task FourActionsUseClickedOrderAndPreserveOtherCardDrafts(bool dark, int width)
+    public async Task RowMenuUsesClickedOrderAndPreservesOtherCardDrafts(bool dark, int width)
     {
         using var log = new WorkflowWindowTests.BindingLog(); using var f = new ProjectFixture(); await f.InitializeAsync(); await Ready(f);
         var firstId = f.Model.SelectedOrder!.Order.Id; f.Model.ResultText = "Ручной результат первой заявки";
@@ -43,11 +43,13 @@ public sealed class WorkflowOrderContextMenuTests
             window.Show(); await Until(() => !f.Model.IsBusy); var grid = window.FindControl<DataGrid>("WorkflowOrdersGrid")!;
             f.Model.SelectedOrder = f.Model.Orders.Single(o => o.Order.Id == firstId);
             var firstDraft = f.Model.SelectedDraft!; firstDraft.Coefficient = "1,7";
+            f.Model.OrderCustomerName = "Черновик заказчика первой заявки";
             var before = JsonSerializer.Serialize(await f.Store.ReadAsync(Token));
-            RightClick(Row(grid, secondId)); var menu = grid.ContextMenu!; Assert.True(menu.IsOpen);
+            var actions = Row(grid, secondId).GetVisualDescendants().OfType<Button>().Single(b => b.Name == "WorkflowOrderRowActions");
+            InWindow(actions, window); Click(actions); var menu = grid.ContextMenu!; Assert.True(menu.IsOpen);
             Assert.Equal(secondId, f.Model.SelectedOrder!.Order.Id);
-            Assert.Equal(new[] { "Результат", "Добавить БЛЦБ…", "Отправить в работу…", "В корзину…" }, menu.Items.OfType<MenuItem>().Select(i => i.Header));
-            Assert.IsType<Separator>(menu.Items[3]); Assert.Equal(5, menu.Items.Count);
+            Assert.Equal(new[] { "Редактировать заявку…", "Результат", "Добавить БЛЦБ…", "Отправить в работу…", "В корзину…" }, menu.Items.OfType<MenuItem>().Select(i => i.Header));
+            Assert.IsType<Separator>(menu.Items[4]); Assert.Equal(6, menu.Items.Count);
             Assert.Equal(before, JsonSerializer.Serialize(await f.Store.ReadAsync(Token))); Assert.Null(window.Copied);
             Assert.Equal("Отправить в работу…", window.FindControl<JournalButton>("CopyWorkflowCuttingTask")!.Label);
             InWindow(window.FindControl<Button>("CopyWorkflowCuttingTask")!, window); Frame(window, $"order-menu-{width}-{dark}");
@@ -58,6 +60,7 @@ public sealed class WorkflowOrderContextMenuTests
             f.Model.SelectedOrder = f.Model.Orders.Single(o => o.Order.Id == firstId); Pump();
             Assert.Same(firstDraft, f.Model.SelectedDraft); Assert.Equal("1,7", firstDraft.Coefficient);
             Assert.Equal("Ручной результат первой заявки", f.Model.ResultText);
+            Assert.Equal("Черновик заказчика первой заявки", f.Model.OrderCustomerName);
 
             RightClick(Row(grid, secondId)); Click(Item(menu, "WorkflowOrderMenuBlcb"));
             var blcb = window.FindControl<TextBox>("WorkflowBlcbInput")!; await Until(() => blcb.IsFocused);
@@ -67,9 +70,23 @@ public sealed class WorkflowOrderContextMenuTests
             Assert.Equal(before, JsonSerializer.Serialize(await f.Store.ReadAsync(Token)));
             Click(window.FindControl<Button>("SaveWorkflowHeader")!); await Until(() => !f.Model.IsBusy && f.Model.SelectedOrder?.Order.Blcb == "009337");
             RightClick(Row(grid, secondId)); Assert.Equal("Изменить БЛЦБ…", Item(menu, "WorkflowOrderMenuBlcb").Header);
+            Click(Item(menu, "WorkflowOrderMenuEdit"));
+            var customer = window.FindControl<EntrySuggestionComboBox>("WorkflowCustomerInput")!;
+            await Until(() => customer.IsKeyboardFocusWithin);
+            Assert.Equal("Вторая заявка", customer.Value);
+            InWindow(customer, window); Frame(window, $"order-edit-{width}-{dark}");
+            Press(window, Key.A, PhysicalKey.A, RawInputModifiers.Control);
+            window.KeyTextInput("Новый заказчик"); Pump(); Assert.Equal("Новый заказчик", f.Model.OrderCustomerName);
+            Assert.Equal("Вторая заявка", f.Model.SelectedOrder!.Customer);
+            Click(window.FindControl<Button>("SaveWorkflowHeader")!); await Until(() => !f.Model.IsBusy && f.Model.SelectedOrder?.Customer == "Новый заказчик");
+            Assert.Contains("Новый заказчик", f.Model.OrderTitle);
+            var saved = await f.Store.ReadAsync(Token);
+            Assert.DoesNotContain(saved.Customers, c => c.Name == "Черновик заказчика первой заявки");
+            Assert.Equal(secondProject.NativePath, saved.Orders.Single(o => o.Id == secondId).Projects.Single().NativePath);
+            RightClick(Row(grid, secondId));
             Click(Item(menu, "WorkflowOrderMenuTrash")); await Until(() => window.OwnedWindows.OfType<WorkflowTrashConfirmationWindow>().Any());
             var confirmation = window.OwnedWindows.OfType<WorkflowTrashConfirmationWindow>().Single();
-            Assert.Contains("Вторая заявка", Assert.IsType<WorkflowTrashConfirmationViewModel>(confirmation.DataContext).Customer);
+            Assert.Contains("Новый заказчик", Assert.IsType<WorkflowTrashConfirmationViewModel>(confirmation.DataContext).Customer);
             Click(confirmation.FindControl<Button>("CancelWorkflowTrash")!); await Until(() => !confirmation.IsVisible);
             Assert.True(grid.IsKeyboardFocusWithin); Assert.Equal(2, f.Model.Orders.Count);
             RightClick(Row(grid, secondId)); Click(Item(menu, "WorkflowOrderMenuTrash"));
@@ -95,6 +112,9 @@ public sealed class WorkflowOrderContextMenuTests
             Press(TopLevel.GetTopLevel(menu)!, Key.Escape, PhysicalKey.Escape); Assert.False(menu.IsOpen); Assert.True(grid.IsKeyboardFocusWithin);
             Press(window, Key.Apps, PhysicalKey.ContextMenu); Assert.True(menu.IsOpen);
             obsolete.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)); Assert.True(menu.IsOpen); Assert.Empty(f.Model.ResultText);
+            menu.Close();
+            var actions = Row(grid, f.Model.Orders.Single().Order.Id).GetVisualDescendants().OfType<Button>().Single(b => b.Name == "WorkflowOrderRowActions");
+            actions.Focus(); Press(window, Key.Space, PhysicalKey.Space); Assert.True(menu.IsOpen);
             f.Model.Search = "Пример"; Pump(); Assert.False(menu.IsOpen); obsolete.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)); Assert.Empty(f.Model.ResultText);
             f.Model.Search = ""; Pump();
             RightClick(grid, new Point(20, grid.Bounds.Height - 10)); Assert.False(menu.IsOpen);

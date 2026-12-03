@@ -23,6 +23,33 @@ public sealed class WorkflowAutoRefreshTests
         Assert.Same(row, Assert.Single(f.Model.Orders)); Assert.Equal("009337", f.Model.Blcb); Assert.False(f.Model.HasPendingEdits);
         Assert.False(f.Model.IsBusy); Assert.True(f.Model.CanUse);
     }
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SharedSpellingRefreshKeepsAnUnrelatedHeaderEdit(bool editManager)
+    {
+        using var f = await Fixture.Create();
+        var order = f.Memory.Book.Orders.Single();
+        var customer = f.Memory.Book.Customers.Single(c => c.Id == order.CustomerId);
+        var manager = f.Memory.Book.Employees.Single(e => e.Id == order.ManagerId);
+        var corrected = (editManager ? manager.Name : customer.Name).ToUpperInvariant();
+        f.Model.Blcb = "мой ввод";
+        await f.Store.WriteOrderAsync(order.Id, order.Version, book => WorkflowChanges.UpdateOrderFromManagerName(book,
+            order.Id, order.Version, editManager ? corrected : manager.Name, order.TechnologistId, order.Blcb, order.TechnologistId,
+            DateTimeOffset.UtcNow, editManager ? null : corrected, updateManagerSpelling: editManager), Token);
+
+        Assert.Equal(WorkflowRefreshOutcome.Refreshed, await f.Model.RefreshAutomaticallyAsync(false, token: Token));
+        Assert.Equal(corrected, editManager ? f.Model.ManagerName : f.Model.OrderCustomerName);
+        Assert.Equal("мой ввод", f.Model.Blcb);
+        Assert.True(f.Model.CanSaveHeader);
+        Assert.False(f.Model.IsCurrentCardStale);
+        await f.Model.SaveHeaderCommand.ExecuteAsync(null);
+        Assert.Null(f.Model.Error);
+        var savedName = editManager ? f.Memory.Book.Employees.Single(e => e.Id == manager.Id).Name :
+            f.Memory.Book.Customers.Single(c => c.Id == customer.Id).Name;
+        Assert.Equal(corrected, savedName);
+        Assert.Equal("мой ввод", f.Memory.Book.Orders.Single().Blcb);
+    }
     [AvaloniaFact]
     public async Task DirtyCalculationSelectionAndLetterSurviveOwnOrderChangesAndDeletion()
     {

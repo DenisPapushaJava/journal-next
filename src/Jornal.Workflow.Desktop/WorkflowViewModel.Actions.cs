@@ -1,4 +1,5 @@
 using System.Globalization;
+using Jornal.Workflow.Core;
 
 namespace Jornal.Workflow.Desktop;
 
@@ -11,8 +12,12 @@ public partial class WorkflowViewModel
     private string? AuthorProblem => _connection.Office is { CanWrite: false } ? "Удалённое сохранение выключено в панели сервера." :
         ActiveEmployee is null ? "Выберите себя: Настройки → Общие → Технолог." : null;
     private string? CardWriteProblem => CardActionProblem ?? AuthorProblem;
+    public bool CanEditOrderHeader => CardWriteProblem is null;
+    public string EditOrderHeaderHint => CardWriteProblem ?? "Редактировать реквизиты заявки";
+    private bool HasManagerEdit => ManagerName.Trim() != _loadedManagerName;
+    private bool HasCustomerEdit => OrderCustomerName.Trim() != _loadedCustomerName;
     private bool HasHeaderChanges => CurrentOrder is { } order &&
-        (!ManagerName.Trim().Equals(EmployeeName(order.ManagerId), StringComparison.OrdinalIgnoreCase) || Technologist?.Id != order.TechnologistId ||
+        (HasCustomerEdit || HasManagerEdit || Technologist?.Id != order.TechnologistId ||
          (string.IsNullOrWhiteSpace(Blcb) ? null : Blcb.Trim()) != order.Blcb);
 
     private string? OrderCreationAuthorProblem => !ShowOfflineJournal || _connection.Office is { CanWrite: false } ? AuthorProblem :
@@ -27,6 +32,8 @@ public partial class WorkflowViewModel
     public string CreateOrderHint => CreateOrderProblem ?? "Создать заявку";
 
     private string? SaveHeaderProblem => CardWriteProblem ?? (string.IsNullOrWhiteSpace(ManagerName) ? "Укажите менеджера." :
+        string.IsNullOrWhiteSpace(OrderCustomerName) ? "Укажите заказчика." :
+        OrderCustomerName.Trim().Length > 255 || OrderCustomerName.Trim().Any(char.IsControl) ? "Укажите заказчика — до 255 символов, без переносов строк." :
         Technologist is null ? "Выберите ответственного технолога." : !HasHeaderChanges ? "Реквизиты не изменены." : null);
     public bool CanSaveHeader => SaveHeaderProblem is null;
     public string SaveHeaderHint => SaveHeaderProblem ?? "Сохранить реквизиты заявки";
@@ -97,7 +104,7 @@ public partial class WorkflowViewModel
     {
         NotifyNavigation(); NotifyCalculationState();
         NotifyNewOrderActions(); NotifyPlanActions(); NotifyResultState();
-        foreach (var name in new[] { nameof(CanSaveHeader), nameof(SaveHeaderHint), nameof(CanAddProject), nameof(AddProjectHint),
+        foreach (var name in new[] { nameof(CanEditOrderHeader), nameof(CanSaveHeader), nameof(SaveHeaderHint), nameof(CanAddProject), nameof(AddProjectHint),
             nameof(CanLoadReports), nameof(LoadReportsHint), nameof(CanSaveSpecification), nameof(SaveSpecificationHint),
             nameof(CanCancelDraft), nameof(CancelDraftHint), nameof(CanRefreshRate), nameof(RefreshRateHint),
             nameof(CanMoveOrderToTrash), nameof(MoveOrderToTrashHint), nameof(CanClearShopHandoff), nameof(ClearShopHandoffHint) }) OnPropertyChanged(name);

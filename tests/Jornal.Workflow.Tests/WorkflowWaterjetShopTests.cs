@@ -51,6 +51,18 @@ public sealed class WorkflowWaterjetShopTests
     }
 
     [Fact]
+    public void LetterMapRecognitionRequiresTheDrawingWithoutRequiringACncName()
+    {
+        var map = Map();
+        Assert.True(WorkflowWaterjetShopMaps.Analyze(map, Pp(program: ""), Token).InvalidFields);
+        var evidence = WorkflowWaterjetShopMaps.Analyze(map, Pp(program: ""), Token, forShop: false);
+        Assert.False(evidence.InvalidFields);
+        Assert.Equal(WorkflowWaterjetShopMaps.Kind.Postprocessor, evidence.Type);
+        Assert.Equal(["job.dig"], evidence.Drawings);
+        Assert.True(WorkflowWaterjetShopMaps.Analyze(map, Pp(drawing: ""), Token, forShop: false).InvalidFields);
+    }
+
+    [Fact]
     public void RenamedExternalPairCanResolveStaleMissingCncReference()
     {
         var up = Up("List_3_8mm AMg3.NC"); var map = Map("List_3_8mm  AMg3.pdf");
@@ -169,21 +181,25 @@ public sealed class WorkflowWaterjetShopTests
         Assert.Equal(["New Drawing file job.dig"], evidence.Drawings);
     }
 
-    [AvaloniaFact]
-    public async Task PublicDiscoverySignsRealPdfBeforeOneClickCopyAndKeepsOriginalBackup()
+    [AvaloniaTheory]
+    [InlineData("мм")]
+    [InlineData("mm")]
+    public async Task PublicDiscoverySignsRealPdfBeforeOneClickCopyAndKeepsOriginalBackup(string units)
     {
         using var f = new ShopFixture("ГАР", true); File.Delete(f.Project.NativePath!); File.Delete(Path.Combine(f.Source, "Лист.nc")); File.Delete(Path.Combine(f.Source, "Карта.pdf"));
-        var native = Path.Combine(f.Source, "job.dig"); await File.WriteAllTextAsync(native, "synthetic working project", Token);
-        var project = f.Project with { NativePath = native }; var order = f.Order with { Projects = [project] }; var book = f.Book with { Orders = [order] };
+        var name = $"6 {units} 2026-10-26-101507--AWJC";
+        var native = Path.Combine(f.Source, name + ".dig"); await File.WriteAllTextAsync(native, "synthetic working project", Token);
+        var project = f.Project with { Name = name, NativePath = native }; var order = f.Order with { Projects = [project] }; var book = f.Book with { Orders = [order] };
         await File.WriteAllTextAsync(Path.Combine(f.Source, "renamed-sheet.NC"), "mock comments only", Token);
         var pdf = Path.Combine(f.Source, "renamed-sheet_pp.pdf");
         using var maps = new MapSigningFixture("ГАР");
-        File.Copy(WaterjetMapFixture.Create(maps, native: "job.dig", cnc: "stale.NC"), pdf);
+        File.Copy(WaterjetMapFixture.Create(maps, native: Path.GetFileName(native), cnc: "stale.NC"), pdf);
         var original = await File.ReadAllBytesAsync(pdf, Token);
         var before = await ShopFileSystem.TreeAsync(f.Source, Token); string? copied = null;
         var model = new WorkflowShopTransferViewModel(f.ShopRoot, "test-db", order, book, _ => Task.CompletedTask, text => { copied = text; return Task.CompletedTask; });
         await model.RefreshAsync(); Assert.Null(model.Error); Assert.True(model.CanStartAutomatically);
         await model.CopyAsync(); Assert.Null(model.Error); Assert.True(model.AllPrepared); Assert.True(model.TextCopied); Assert.Contains("ГАР", copied);
+        Assert.StartsWith(name + " ", Path.GetFileName(model.Projects[0].Destination));
         Assert.True(File.Exists(Path.Combine(model.Projects[0].Destination, "renamed-sheet.NC")));
         var after = await ShopFileSystem.TreeAsync(f.Source, Token);
         foreach (var file in before.Files.Where(file => file.RelativePath != Path.GetFileName(pdf)))

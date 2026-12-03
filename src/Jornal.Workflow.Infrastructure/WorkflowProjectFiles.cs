@@ -122,7 +122,7 @@ public static class WorkflowProjectFiles
         finally { File.Delete(staging); }
     }
 
-    private static (string Root, string Folder) OrderLocation(string root, WorkflowOrder order, string customer)
+    internal static (string Root, string Folder) OrderLocation(string root, WorkflowOrder order, string customer)
     {
         // Persisted paths also survive deletion, customer changes and older display-number migrations.
         // Pick deterministically even when an older version scattered projects across several days.

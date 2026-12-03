@@ -4,6 +4,7 @@ using Jornal.Workflow.Core;
 namespace Jornal.Workflow.Infrastructure;
 
 public enum ShopFileKind { Program, Map }
+public sealed record ShopInputProblem(string Caption, string Action);
 public sealed record ShopFile(string Name, string SourcePath, long Length, string Sha256, ShopFileKind Kind, bool Suggested, string Reason)
 {
     public bool Ignored { get; init; }
@@ -22,6 +23,28 @@ public sealed record ShopProjectFiles(CuttingProject Project, string Destination
     public WordMapMatch? WordMatch { get; init; }
     public ShopTreeFile[]? NativeProof { get; init; }
     public bool NeedsReview => ReviewReason is not null || Files.Any(f => !f.IsReadable || !f.Suggested && !f.Ignored);
+
+    public IEnumerable<ShopInputProblem> InputProblems(string[]? unavailable = null)
+    {
+        if (InputProblem(ShopFileKind.Program, unavailable) is { } program) yield return program;
+        if (InputProblem(ShopFileKind.Map, unavailable) is { } map) yield return map;
+    }
+
+    private ShopInputProblem? InputProblem(ShopFileKind kind, string[]? unavailable)
+    {
+        var files = Files.Where(f => f.Kind == kind && !f.Ignored);
+        if (files.Any(f => f.IsReadable && f.Length > 0)) return null;
+        var isProgram = kind == ShopFileKind.Program;
+        var extension = CandidateExtensions?.ElementAtOrDefault(isProgram ? 0 : 1);
+        var what = (isProgram ? "УП" : "карты раскроя") + (extension is null ? "" : " " + extension.ToLowerInvariant());
+        if (files.Any(f => !f.IsReadable) || extension is not null && unavailable?.Any(name =>
+                Path.GetExtension(name).Equals(extension, StringComparison.OrdinalIgnoreCase)) == true)
+            return new("Не удалось прочитать " + what, "Проверьте доступ к файлам и нажмите «Обновить подбор».");
+        if (files.Any())
+            return new(isProgram ? "УП без содержимого" : "Пустые файлы карт раскроя",
+                "Сохраните файлы заново в папках проектов и нажмите «Обновить подбор».");
+        return new("Не найдены " + what, "Сохраните " + what + " в папках проектов и нажмите «Обновить подбор».");
+    }
 }
 public enum ShopMapBundle { Separate, Doc, Pdf }
 public sealed record ShopTransferSelection(ShopProjectFiles Project, ShopFile[] Files, bool Reviewed, string? DestinationRevision)

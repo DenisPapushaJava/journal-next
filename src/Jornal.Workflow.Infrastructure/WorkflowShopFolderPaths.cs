@@ -2,7 +2,10 @@ using Jornal.Workflow.Core;
 
 namespace Jornal.Workflow.Infrastructure;
 
-public sealed record WorkflowShopFolderPath(Guid ProjectId, string ProjectName, string Path);
+public sealed record WorkflowShopFolderPath(Guid ProjectId, string ProjectName, string Path)
+{
+    public string OrderFolderPrefix { get; init; } = "";
+}
 
 // Pure path planning: typing a root or viewing settings must not probe a network/cloud folder.
 public static class WorkflowShopFolderPaths
@@ -13,10 +16,15 @@ public static class WorkflowShopFolderPaths
         var project = order.ActiveProjects.SingleOrDefault(p => p.Id == projectId) ?? throw new WorkflowValidationException("Проект недоступен.");
         var item = order.Items.Single(i => i.Id == project.ItemId);
         var path = Plan(root, order with { Projects = [project], Items = [item with { IsIncluded = true, CurrentProjectId = project.Id }] }, employees, customers, machines).Single();
-        if (project.NativePath is { } native && Path.IsPathFullyQualified(native) && Path.GetDirectoryName(native) is { } source &&
-            (ShopFileSystem.Under(path.Path, source) || ShopFileSystem.Under(source, path.Path)))
-            throw new WorkflowValidationException("Папки проекта и задания в цех пересекаются. Проверьте путь в настройках.");
+        RequireSeparateFromProject(project, path.Path);
         return path;
+    }
+
+    internal static void RequireSeparateFromProject(CuttingProject project, string path)
+    {
+        if (project.NativePath is { } native && Path.IsPathFullyQualified(native) && Path.GetDirectoryName(native) is { } source &&
+            (ShopFileSystem.Under(path, source) || ShopFileSystem.Under(source, path)))
+            throw new WorkflowValidationException("Папки проекта и задания в цех пересекаются. Проверьте путь в настройках.");
     }
 
     public static string? NormalizeRoot(string? value)
@@ -47,7 +55,8 @@ public static class WorkflowShopFolderPaths
         var customer = Component(customers.SingleOrDefault(c => c.Id == order.CustomerId)?.Name, "заказчика");
         var blcb = order.Blcb.Trim();
         var blcbLabel = blcb.StartsWith("БЛЦБ-", StringComparison.OrdinalIgnoreCase) ? blcb : "БЛЦБ-" + blcb;
-        var orderName = Component(blcbLabel + " " + customer, "БЛЦБ и заказчика");
+        var orderPrefix = SafeCharacters(blcbLabel) + " ";
+        var orderName = Component(orderPrefix + customer, "БЛЦБ и заказчика");
         var projectSuffix = " " + Component(blcbLabel, "БЛЦБ");
         var active = order.ActiveProjects.ToDictionary(p => p.Id);
         var rows = new List<WorkflowShopFolderPath>();
@@ -64,7 +73,7 @@ public static class WorkflowShopFolderPaths
             var machineFolder = machine?.ShopFolderName ?? Component(machine?.Name, "станка");
             var path = System.IO.Path.Combine(root, machineFolder, manager, orderName, folderName);
             if (path.Length > 32760) throw new WorkflowValidationException("Путь задания слишком длинный. Выберите более короткую начальную папку; имя проекта сохраняется целиком.");
-            rows.Add(new(project.Id, project.Name, path));
+            rows.Add(new(project.Id, project.Name, path) { OrderFolderPrefix = orderPrefix });
         }
         if (rows.Count == 0) throw new WorkflowValidationException("Для предпросмотра добавьте или включите проект в состав заявки.");
         if (rows.Select(r => r.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != rows.Count)
@@ -74,13 +83,14 @@ public static class WorkflowShopFolderPaths
 
     private static string Component(string? value, string field)
     {
-        var result = new string((value ?? "").Select(c => WorkflowWindowsFolderName.IsInvalidCharacter(c) ? '_' : c).ToArray()).Trim().TrimEnd(' ', '.');
+        var result = SafeCharacters(value ?? "").Trim().TrimEnd(' ', '.');
         if (result.Length == 0 || result is "." or "..")
             throw new WorkflowValidationException($"Проверьте имя {field} для папки задания.");
         if (WorkflowWindowsFolderName.IsReserved(result)) result = "_" + result;
         if (result.Length > 255) throw new WorkflowValidationException($"Имя {field} слишком длинное для папки. Сокращения автоматически не выполняются.");
         return result;
     }
+    private static string SafeCharacters(string value) => new(value.Select(c => WorkflowWindowsFolderName.IsInvalidCharacter(c) ? '_' : c).ToArray());
     private static void RequireProjectName(string name)
     {
         if (!WorkflowWindowsFolderName.IsValid(name))

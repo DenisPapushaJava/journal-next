@@ -33,13 +33,13 @@ public partial class WorkflowShopProjectChoice : ObservableObject
     public bool RequiresReplacement => _destinationInspection is { Contents: { } contents } target &&
         !WorkflowShopTransfer.MatchesDestination(Selection, contents, target.BundleKey, target.PdfExportVersion, target.InputKey);
     public string? Problem { get; }
+    internal ShopInputProblem[] InputProblems { get; }
     public bool HasBending => Plan.Bending is not null;
     private string? RequiredProgramProblem => ShopTransferSelection.RequiredProgramProblem(Files.Where(f => f.IsSelected).Select(f => f.File));
-    public string SelectionHelp => Problem is not null ? "" : RequiredProgramProblem ?? Plan.ReviewReason ?? (Files.Length == 0 ?
-        "Рядом с рабочим проектом пока нет УП и карт. Сохраните их в папку проекта и нажмите «Обновить подбор»." :
-        !Files.Any(f => f.File.Kind == ShopFileKind.Program && !f.File.Ignored) ? "Не найдены программы резки. Сохраните УП рядом с рабочим проектом и обновите подбор." :
-        !Files.Any(f => f.File.Kind == ShopFileKind.Map && !f.File.Ignored) ? "Не найдены карты раскроя. Сохраните карты рядом с рабочим проектом и обновите подбор." :
-        Plan.Files.All(f => !f.Suggested) ? "Связи файлов не подтверждены автоматически. Откройте нужные УП и карты, отметьте их и подтвердите состав ниже." : "");
+    public string SelectionHelp => Problem is not null ? "" : InputProblems.Length > 0 ?
+        string.Join("\n", InputProblems.Select(issue => issue.Caption + ". " + issue.Action)) :
+        RequiredProgramProblem ?? Plan.ReviewReason ?? (Plan.Files.All(f => !f.Suggested) ?
+            "Связи файлов не подтверждены автоматически. Откройте нужные УП и карты, отметьте их и подтвердите состав ниже." : "");
     public bool HasSelectionHelp => SelectionHelp.Length > 0;
     public string BendingText => Plan.Bending is { } tree ? $"ГИБКА — целиком: файлов {tree.Files.Length}, папок {tree.Directories.Length}. Включая скрытые файлы и пустые папки." : "";
     [ObservableProperty] private bool _reviewed;
@@ -49,10 +49,12 @@ public partial class WorkflowShopProjectChoice : ObservableObject
     public string ArchiveAction => ArchivedFolder is null ? "Указать папку из архива…" : "Выбрать другую папку из архива…";
     partial void OnArchivedFolderChanged(string? value) => OnPropertyChanged(nameof(ArchiveAction));
     public bool RequiresReview => Plan.NeedsReview || Files.Any(f => f.IsSelected != f.File.Suggested);
+    public bool CanReviewSelection => Problem is null && InputProblems.Length == 0 && RequiresReview;
     public bool CanCopy => Problem is null && (!RequiresReview || Reviewed) && Files.Any(f => f.IsSelected && f.File.Kind == ShopFileKind.Program) &&
         Files.Any(f => f.IsSelected && f.File.Kind == ShopFileKind.Map) && !Files.Any(f => f.IsSelected && (!f.CanSelect || f.File.Length == 0)) &&
         RequiredProgramProblem is null;
-    public string Summary => Result ?? Problem ?? (CanCopy ? "Комплект выбран" : "Проверьте УП и карты");
+    public string Summary => Result ?? Problem ?? (InputProblems.Length > 0 ? string.Join("\n", InputProblems.Select(issue => issue.Caption)) :
+        CanCopy ? "Комплект выбран" : "Проверьте УП и карты");
     public ShopTransferSelection Selection
     {
         get
@@ -70,9 +72,10 @@ public partial class WorkflowShopProjectChoice : ObservableObject
         }
     }
     public WorkflowShopProjectChoice(ShopProjectFiles plan, string? revision, string? problem, ShopMapBundle mapBundle = ShopMapBundle.Separate,
-        string? signingCaption = null)
+        string? signingCaption = null, string[]? unavailable = null)
     {
         Plan = plan; DestinationRevision = revision; Problem = problem ?? plan.Problem;
+        InputProblems = Problem is null ? plan.InputProblems(unavailable).ToArray() : [];
         _originalPlan = plan; _signingCaption = signingCaption;
         _mapBundle = plan.Machine?.ImportProfile == "hans-pdf/v1" ? mapBundle : ShopMapBundle.Separate;
         Files = plan.Files.Select(f => new WorkflowShopFileChoice(f)).ToArray();
@@ -99,7 +102,7 @@ public partial class WorkflowShopProjectChoice : ObservableObject
     }
     partial void OnReviewedChanged(bool value) => Changed();
     partial void OnResultChanged(string? value) => OnPropertyChanged(nameof(Summary));
-    private void Changed() { OnPropertyChanged(nameof(RequiresReview)); OnPropertyChanged(nameof(RequiresReplacement)); OnPropertyChanged(nameof(CanCopy)); OnPropertyChanged(nameof(Summary)); OnPropertyChanged(nameof(SelectionHelp)); OnPropertyChanged(nameof(HasSelectionHelp)); }
+    private void Changed() { OnPropertyChanged(nameof(RequiresReview)); OnPropertyChanged(nameof(CanReviewSelection)); OnPropertyChanged(nameof(RequiresReplacement)); OnPropertyChanged(nameof(CanCopy)); OnPropertyChanged(nameof(Summary)); OnPropertyChanged(nameof(SelectionHelp)); OnPropertyChanged(nameof(HasSelectionHelp)); }
 }
 
 public partial class WorkflowShopTransferViewModel(string root, string sourceId, WorkflowOrder order, WorkflowWorkspace workspace,
@@ -151,6 +154,8 @@ public partial class WorkflowShopTransferViewModel(string root, string sourceId,
     [ObservableProperty] private bool _textCopied;
     [ObservableProperty] private bool _wasCancelled;
     [ObservableProperty] private string? _status;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasInputSummary), nameof(ShowReplacement))] private string? _inputSummary;
+    public bool HasInputSummary => InputSummary is not null;
     [ObservableProperty] private string? _error;
     public bool HasError => !string.IsNullOrWhiteSpace(Error);
     partial void OnErrorChanged(string? value)
@@ -159,7 +164,7 @@ public partial class WorkflowShopTransferViewModel(string root, string sourceId,
     public string CloseCaption => IsBusy ? CanCancel ? "Отменить" : "Подождите…" : "Закрыть";
     public bool CanCloseOrCancel => !IsBusy || CanCancel;
     public bool HasExisting => Projects.Any(p => p.RequiresReplacement);
-    public bool ShowReplacement => HasExisting && !AllPrepared;
+    public bool ShowReplacement => HasExisting && !AllPrepared && !HasInputSummary;
     public bool CanCopy => !IsBusy && !_requiresFileRefresh && !AllPrepared && Projects.Count > 0 && Projects.All(p => p.CanCopy) && (!HasExisting || AllowReplacement);
     public bool CanStartAutomatically => CanCopy && !Projects.Any(p => p.RequiresReview || p.RequiresReplacement);
     public bool CanCopyText => !IsBusy && AllPrepared;
@@ -216,7 +221,7 @@ public partial class WorkflowShopTransferViewModel(string root, string sourceId,
         _preparedAt = null; _handoffRecorded = false;
         _requiresFileRefresh = false;
         ResetMapSigningDetails();
-        Projects.Clear(); SelectedProject = null;
+        Projects.Clear(); SelectedProject = null; InputSummary = null;
         using var operation = new CancellationTokenSource(); _operation = operation; CanCancel = true;
         CancellationRequested = false; Progress = new(WorkflowShopStage.Discovery, Activity: "Ищем УП и карты рядом с проектами");
         using var progress = ObserveProgress(operation);
@@ -234,7 +239,8 @@ public partial class WorkflowShopTransferViewModel(string root, string sourceId,
             foreach (var discovered in plans)
             {
                 var plan = discovered;
-                if (_officeSources?.UnavailableFiles.GetValueOrDefault(plan.Project.Id) is { } unavailable)
+                var unavailable = _officeSources?.UnavailableFiles.GetValueOrDefault(plan.Project.Id);
+                if (unavailable is { Length: > 0 })
                 {
                     var names = string.Join(", ", unavailable.Take(3));
                     var more = unavailable.Length > 3 ? $" и ещё {unavailable.Length - 3}" : "";
@@ -243,7 +249,19 @@ public partial class WorkflowShopTransferViewModel(string root, string sourceId,
                 }
                 progress.Report(new(WorkflowShopStage.Checking, plan.Project.Name, Activity: "Проверяем папку задания в цехе"));
                 ShopDestinationInspection inspection = new(null, null); string? problem = null;
-                try { inspection = await Task.Run(() => WorkflowShopTransfer.InspectDestinationAsync(plan, sourceId, order.Id, operation.Token, progress), operation.Token); }
+                try
+                {
+                    var destination = await Task.Run(async () =>
+                    {
+                        var current = await WorkflowShopTransfer.InspectDestinationAsync(plan, sourceId, order.Id, operation.Token, progress);
+                        if (current.Revision is not null || await WorkflowShopTransfer.FindPreviousOwnedDestinationAsync(plan, sourceId,
+                                order.Id, orderFolderPrefix: null, operation.Token) is not { } path)
+                            return (Plan: plan, Inspection: current);
+                        var existing = plan with { Destination = path };
+                        return (Plan: existing, Inspection: await WorkflowShopTransfer.InspectDestinationAsync(existing, sourceId, order.Id, operation.Token, progress));
+                    }, operation.Token);
+                    (plan, inspection) = destination;
+                }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or WorkflowValidationException)
                 {
                     problem = Describe(ex);
@@ -257,11 +275,17 @@ public partial class WorkflowShopTransferViewModel(string root, string sourceId,
                 string? caption = null;
                 if (_officeSources is { } sources && problem is null && plan.Problem is null)
                     caption = WorkflowProjectComment.Format(sources.Order, plan.Project, workspace.Employees, workspace.Customers);
-                var row = new WorkflowShopProjectChoice(plan, inspection.Revision, problem, mapBundle, caption); row.SetDestination(inspection); rows.Add(row);
+                var row = new WorkflowShopProjectChoice(plan, inspection.Revision, problem, mapBundle, caption, unavailable); row.SetDestination(inspection); rows.Add(row);
             }
             foreach (var row in rows) { row.PropertyChanged += (_, _) => { AllPrepared = false; TextCopied = false; Notify(); }; Projects.Add(row); }
             SelectedProject = Projects.FirstOrDefault(p => !p.CanCopy || p.RequiresReplacement) ?? Projects.FirstOrDefault();
-            Status = Projects.All(p => p.CanCopy) && !HasExisting ? $"Комплект определён: проектов {Projects.Count}." :
+            var issues = rows.SelectMany(row => row.InputProblems.Select(issue => (issue, row.Name))).GroupBy(x => x.issue).ToArray();
+            if (issues.Length > 0)
+                InputSummary = string.Join("\n\n", issues.Select(group => group.Key.Caption + " — " +
+                    string.Join(", ", group.Select(x => $"«{x.Name}»")) + ".\n" + group.Key.Action));
+            Status = HasInputSummary ? "В цех ничего не передано." :
+                Projects.Any(p => p.Problem is not null) ? "В цех ничего не передано. Причины указаны рядом с проектами." :
+                Projects.All(p => p.CanCopy) && !HasExisting ? $"Комплект определён: проектов {Projects.Count}." :
                 HasExisting ? "Комплект уже передавался и изменился. Проверьте файлы перед заменой." : $"Проектов: {Projects.Count}. Проверьте отмеченные позиции.";
         }
         catch (WorkflowOfficeShopReviewRequiredException ex)
@@ -330,7 +354,8 @@ public partial class WorkflowShopTransferViewModel(string root, string sourceId,
                     }
                 }
             var results = await WorkflowShopTransfer.PreflightAsync(root, sourceId, order.Id, selections, AllowReplacement, validateOrder, token: operation.Token, word: wordMapEditor, details: details);
-            if (results.Length == 0)
+            var stoppedBeforeCopy = results.Length > 0;
+            if (!stoppedBeforeCopy)
             {
                 // Signing mutates working maps, never the source selection or unrelated documents.
                 // Until every selected map is verified, there must be no destination writes.
@@ -348,8 +373,8 @@ public partial class WorkflowShopTransferViewModel(string root, string sourceId,
                 if (problem is not null || signing.Length != selections.Sum(s => s.Files.Count(f => f.Kind == ShopFileKind.Map)))
                 {
                     Error = problem?.Details ?? "Не все выбранные карты подтверждены. Обновите подбор и проверьте карты.";
-                    Status = _officeSources is null ? "Передача остановлена до копирования. Уже подписанные карты сохранены." :
-                        "Передача остановлена до копирования. Рабочие карты остались в офисной папке.";
+                    Status = _officeSources is null ? "В цех ничего не передано. Уже подписанные карты сохранены." :
+                        "В цех ничего не передано. Рабочие карты остались в офисной папке.";
                     SelectedProject = Projects.FirstOrDefault(p => p.Plan.Project.Id == problem?.ProjectId) ?? SelectedProject;
                     return;
                 }
@@ -378,7 +403,8 @@ public partial class WorkflowShopTransferViewModel(string root, string sourceId,
             AllPrepared = count == Projects.Count;
             if (AllPrepared) _preparedAt = DateTimeOffset.UtcNow;
             WasCancelled = operation.IsCancellationRequested;
-            Status = $"Подготовлено {count} из {Projects.Count}." + (operation.IsCancellationRequested ? " Операция отменена; готовые комплекты сохранены." : "");
+            Status = stoppedBeforeCopy ? "В цех ничего не передано." :
+                $"Подготовлено {count} из {Projects.Count}." + (operation.IsCancellationRequested ? " Операция отменена; готовые комплекты сохранены." : "");
             Error = results.FirstOrDefault(r => !r.Success)?.Message;
             if (!AllPrepared && count > 0 && !operation.IsCancellationRequested && recordProjects is not null)
             {

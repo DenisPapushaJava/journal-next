@@ -124,6 +124,7 @@
                   <RadioButton x:Name="ManagerMapsDoc" Content="Word (.DOC)" GroupName="ManagerMapsFormat" IsChecked="{Binding ManagerMapsDoc}" />
                   <RadioButton x:Name="ManagerMapsPdf" Content="PDF" GroupName="ManagerMapsFormat" IsChecked="{Binding ManagerMapsPdf}" />
                 </StackPanel>
+                <CheckBox x:Name="ZipLetterAttachments" Content="Упаковывать вложения в ZIP" IsChecked="{Binding ZipLetterAttachments}" />
               </StackPanel>
             </Border>
             <Border Classes="workflow-settings-group">

@@ -78,6 +78,8 @@ public partial class WorkflowViewModel : ObservableObject
     private Guid? _openOrderId;
     private long? _loadedOrderVersion;
     private WorkflowOrder? _loadedOrderSnapshot;
+    private string _loadedManagerName = "";
+    private string _loadedCustomerName = "";
     private bool _refreshing;
     public AppUpdatesViewModel Updates { get; }
     public DiagnosticService? Diagnostics { get; }
@@ -90,6 +92,7 @@ public partial class WorkflowViewModel : ObservableObject
     [ObservableProperty] private SpecificationDraft? _selectedDraft;
     [ObservableProperty] private Employee? _currentEmployee;
     [ObservableProperty] private string _managerName = "";
+    [ObservableProperty] private string _orderCustomerName = "";
     [ObservableProperty] private Employee? _technologist;
     [ObservableProperty] private string _newCustomer = "";
     [ObservableProperty] private string _newManager = "";
@@ -119,7 +122,7 @@ public partial class WorkflowViewModel : ObservableObject
             !_workspace.Orders.Any(o => o.Id == pair.Key) && pair.Value.Result.Length > 0);
     public string OrderTitle => CurrentOrder is { } o ? $"Заявка {o.DisplayNumber} · {CustomerName(o.CustomerId)}" : "Заявки";
     public string TotalText => CurrentOrder is { } o && o.ActiveSpecifications.Any() ? "Резка: " + SpecificationDraft.Money(o.CuttingTotal) + " ₽" +
-        (o.PendingProjectCount > 0 ? " · не все позиции рассчитаны" : HasUnselectedVariant ? " · есть переделка" : "") : "Резка не рассчитана";
+        (o.PendingProjectCount > 0 ? " · частично" : HasUnselectedVariant ? " · есть переделка" : "") : "Резка не рассчитана";
     public string BendingText => CurrentOrder is { } o ? $"Гибка: {o.ActiveSpecifications.Count(s => s.Current.Parameters.HasBending)} спецификаций · цена отдельно" : "";
     private WorkflowOrder? CurrentOrder => _openOrderId is { } id ? _workspace.Orders.SingleOrDefault(o => o.Id == id) ??
         (_loadedOrderSnapshot?.Id == id ? _loadedOrderSnapshot : null) : null;
@@ -268,11 +271,14 @@ public partial class WorkflowViewModel : ObservableObject
         if (!CanUse || !IsCurrentOrderActive || CurrentOrder is not { IsDeleted: false } order) return;
         await RunAsync(async () =>
         {
-            var managerName = ManagerName; var technologistId = Technologist?.Id ?? Guid.Empty; var actorId = ActorId(); var blcb = Blcb; var expected = CardVersion;
+            var managerName = HasManagerEdit ? ManagerName : null; var customerName = HasCustomerEdit ? OrderCustomerName : null;
+            var technologistId = Technologist?.Id ?? Guid.Empty;
+            var actorId = ActorId(); var blcb = Blcb; var expected = CardVersion;
             _workspace = await _store.WriteOrderAsync(order.Id, expected, book => WorkflowChanges.UpdateOrderFromManagerName(book, order.Id, expected,
-                managerName, technologistId, blcb, actorId, DateTimeOffset.UtcNow));
-            RefreshEmployees(actorId); ManagerName = EmployeeName(CurrentOrder!.ManagerId);
-            _loadedOrderVersion = CurrentOrder!.Version;
+                managerName, technologistId, blcb, actorId, DateTimeOffset.UtcNow, customerName, updateManagerSpelling: true));
+            var saved = CurrentOrder!;
+            _loadedOrderVersion = saved.Version; _loadedOrderSnapshot = saved;
+            RefreshEmployees(actorId); LoadOrderNames(saved);
             RefreshOrders(); NotifyOrder();
         });
     }
@@ -473,10 +479,18 @@ public partial class WorkflowViewModel : ObservableObject
         _refreshing = true;
         try { SelectedOrder = Orders.SingleOrDefault(row => row.Order.Id == order.Id); }
         finally { _refreshing = false; }
-        SelectedDraft = Drafts.FirstOrDefault(); ManagerName = EmployeeName(order.ManagerId); Technologist = Employees.Single(e => e.Id == order.TechnologistId);
+        SelectedDraft = Drafts.FirstOrDefault(); Technologist = Employees.Single(e => e.Id == order.TechnologistId);
+        LoadOrderNames(order);
         Blcb = order.Blcb; Error = null; RefreshProjects(selectProject); NotifyOrder();
         if (!sameOrder && !HasCalculationNotice && _connection.RemoteClient?.HasCalculationDraft(order.Id) == true)
             SetCalculationNotice("Есть незавершённый расчёт. «Рассчитать» запустит сверку с офисом.", CalculationTarget.Recalculate);
+    }
+    private void LoadOrderNames(WorkflowOrder order, string? managerEdit = null, string? customerEdit = null)
+    {
+        _loadedManagerName = EmployeeName(order.ManagerId);
+        _loadedCustomerName = CustomerName(order.CustomerId);
+        ManagerName = managerEdit ?? _loadedManagerName;
+        OrderCustomerName = customerEdit ?? _loadedCustomerName;
     }
     private void RefreshOrders(bool preserveRows = false)
     {
@@ -530,6 +544,7 @@ public partial class WorkflowViewModel : ObservableObject
         if (!IsOrderOpen) SelectedOrder = null;
     }
     partial void OnManagerNameChanged(string value) => NotifyHeaderEdit();
+    partial void OnOrderCustomerNameChanged(string value) => NotifyHeaderEdit();
     partial void OnTechnologistChanged(Employee? value) => NotifyHeaderEdit();
     partial void OnBlcbChanged(string? value) => NotifyHeaderEdit();
     partial void OnNewCustomerChanged(string value) { OnPropertyChanged(nameof(HasPendingEdits)); NotifyNewOrderActions(); }
@@ -629,7 +644,7 @@ public partial class WorkflowViewModel : ObservableObject
         if (draft.DatabaseId != _store.DatabaseId) return;
         foreach (var result in draft.Results ?? [])
             if (_workspace.Orders.Any(o => o.Id == result.OrderId))
-                _cards[result.OrderId] = new(result.Version, false, [], null, null, "", null, null,
+                _cards[result.OrderId] = new(result.Version, false, [], null, null, null, null, null, null,
                     result.Text, result.Expanded, result.Stale, new(false, null, "", null, null), LetterOnly: true);
         if (draft.OrderId is { } id && _workspace.Orders.SingleOrDefault(o => o.Id == id) is { } order)
         {

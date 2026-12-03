@@ -28,12 +28,14 @@ public sealed class WorkflowBlcbWindowTests
             window.Show(); await Until(() => !f.Model.IsBusy);
             var header = window.FindControl<Expander>("OrderHeaderExpander")!; header.IsExpanded = true; Pump();
             var input = window.FindControl<TextBox>("WorkflowBlcbInput")!; var save = window.FindControl<Button>("SaveWorkflowHeader")!;
-            InWindow(input, window); InWindow(save, window); Assert.InRange(input.Bounds.Width, 240, 320);
+            InWindow(input, window); InWindow(save, window); Assert.InRange(input.Bounds.Width, 140, 240);
             Assert.DoesNotContain(header.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "Год");
             Assert.DoesNotContain(header.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "Ответственный технолог");
-            Assert.Single(header.GetVisualDescendants().OfType<ComboBox>());
+            Assert.Equal(2, header.GetVisualDescendants().OfType<EntrySuggestionComboBox>().Count());
             Assert.DoesNotContain("Технолог:", f.Model.HeaderSummary);
             var manager = window.FindControl<EntrySuggestionComboBox>("WorkflowManagerInput")!;
+            var customer = window.FindControl<EntrySuggestionComboBox>("WorkflowCustomerInput")!;
+            InWindow(manager, window); InWindow(customer, window); Assert.InRange(Math.Abs(manager.Bounds.Width - customer.Bounds.Width), 0, 1);
             Assert.Equal("Иванов", manager.Value); Assert.False(f.Model.HasPendingEdits);
             var editor = manager.GetVisualDescendants().OfType<TextBox>().Single(); editor.Focus();
             window.KeyPress(Key.F4, RawInputModifiers.None, PhysicalKey.F4, null); Pump();

@@ -20,6 +20,12 @@ public partial class WorkflowWindow
     }
 
     private bool CanOpenOrderContextMenu() => Model is { CanUse: true, IsCreating: false } && OwnedWindows.Count == 0;
+    private void OnOrderRowActions(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: WorkflowOrderRow row } button && Model?.Orders.Contains(row) == true)
+            _orderContextMenu.OpenForItem(button, row);
+    }
+
     private void OnOrderContextModelChanged(object? sender, EventArgs e) => AttachOrderContextModel();
     private void AttachOrderContextModel()
     {
@@ -43,6 +49,7 @@ public partial class WorkflowWindow
                 if (_orderContextMenu.Menu.Items.OfType<MenuItem>().SingleOrDefault(i => i.Name == name) is not { } item) return;
                 item.IsEnabled = enabled; ToolTip.SetTip(item, hint);
             }
+            if (e.PropertyName == nameof(WorkflowViewModel.CanEditOrderHeader)) Update("WorkflowOrderMenuEdit", model.CanEditOrderHeader, model.EditOrderHeaderHint);
             if (e.PropertyName == nameof(WorkflowViewModel.CanOpenResult)) Update("WorkflowOrderMenuResult", model.CanOpenResult, model.OpenResultHint);
             if (e.PropertyName == nameof(WorkflowViewModel.CanRequestSendToWork)) Update("WorkflowOrderMenuSend", model.CanRequestSendToWork, model.SendToWorkHint);
             if (e.PropertyName == nameof(WorkflowViewModel.CanMoveOrderToTrash)) Update("WorkflowOrderMenuTrash", model.CanMoveOrderToTrash, model.MoveOrderToTrashHint);
@@ -64,7 +71,18 @@ public partial class WorkflowWindow
             var item = JournalMenu.Item(name, caption, enabled, action, Current, _orderContextMenu.Close, hint: hint, danger: danger);
             ToolTip.SetShowOnDisabled(item, true); menu.Items.Add(item);
         }
+        void EditHeader(Action focus)
+        {
+            OrderHeaderExpander.IsExpanded = true;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (IsVisible && ReferenceEquals(Model, model) && ReferenceEquals(model.SelectedOrder, row) && model.IsCurrentOrderActive)
+                    focus();
+            }, DispatcherPriority.Loaded);
+        }
 
+        Add("WorkflowOrderMenuEdit", "Редактировать заявку…", model.CanEditOrderHeader, (_, _) =>
+            EditHeader(() => { WorkflowCustomerInput.BringIntoView(); WorkflowCustomerInput.Focus(); }), hint: model.EditOrderHeaderHint);
         Add("WorkflowOrderMenuResult", "Результат", model.CanOpenResult, (_, _) =>
         {
             model.OpenResultCommand.Execute(null);
@@ -75,14 +93,7 @@ public partial class WorkflowWindow
             }, DispatcherPriority.Loaded);
         }, hint: model.OpenResultHint);
         Add("WorkflowOrderMenuBlcb", string.IsNullOrWhiteSpace(model.Blcb) ? "Добавить БЛЦБ…" : "Изменить БЛЦБ…", model.CanUse, (_, _) =>
-        {
-            OrderHeaderExpander.IsExpanded = true;
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (!IsVisible || !ReferenceEquals(Model, model) || !ReferenceEquals(model.SelectedOrder, row) || !model.IsCurrentOrderActive) return;
-                WorkflowBlcbInput.Focus(); WorkflowBlcbInput.SelectAll();
-            }, DispatcherPriority.Loaded);
-        });
+            EditHeader(() => { WorkflowBlcbInput.Focus(); WorkflowBlcbInput.SelectAll(); }));
         Add("WorkflowOrderMenuSend", "Отправить в работу…", model.CanRequestSendToWork, OnPrepareShopTransfer, hint: model.SendToWorkHint);
         if (model.HasRecordedShopHandoff)
             Add("WorkflowOrderMenuClearHandoff", "Снять «В работе»", model.CanClearShopHandoff, OnClearShopHandoff, hint: model.ClearShopHandoffHint);

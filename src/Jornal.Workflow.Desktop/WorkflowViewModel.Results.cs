@@ -68,9 +68,11 @@ public partial class WorkflowViewModel
     public bool CanUndoClearResult => CanEditResult && ResultText.Length == 0 && _clearedResult is { } undo &&
         ReferenceEquals(undo.Source, _store) && CurrentOrder?.Id == undo.OrderId && undo.Revision == _resultTextRevision;
     public string GenerateResultCaption => ResultText.Length == 0 ? "Сформировать" : "Сформировать заново";
-    public string ResultStatus => (_resultFeedback.Length == 0 && ResultText.Length == 0 && !ResultIsStale ? ResultGenerationProblem ?? "" : _resultFeedback) + (ResultIsStale ?
+    public string ResultStatus => _resultFeedback.Length == 0 && !ResultIsStale && HasCurrentAttachmentsNotice ? _attachmentsNotice!.Value.Text :
+        (_resultFeedback.Length == 0 && ResultText.Length == 0 && !ResultIsStale ? ResultGenerationProblem ?? "" : _resultFeedback) + (ResultIsStale ?
         (_resultFeedback.Length > 0 ? " · " : "") + "Данные заявки изменились — сформируйте заново" : "");
-    public bool HasResultStatusError => _resultFeedbackError || ResultIsStale;
+    public bool HasResultStatusError => _resultFeedbackError || ResultIsStale ||
+        _resultFeedback.Length == 0 && HasCurrentAttachmentsNotice && _attachmentsNotice!.Value.Error;
     internal bool HasTransientResultFeedback => _resultFeedbackTransient;
     internal long ResultFeedbackVersion => _resultFeedbackVersion;
     public IReadOnlyList<decimal> ResultFontSizes => ResultTextStyle.FontSizes;
@@ -146,6 +148,8 @@ public partial class WorkflowViewModel
             nameof(CanOpenResult), nameof(CanGenerateResult), nameof(OpenResultHint), nameof(GenerateResultHint),
             nameof(CopyResultHint), nameof(ClearResultHint),
             nameof(CanUndoClearResult), nameof(CanUpdateStaleLetter), nameof(GenerateResultCaption), nameof(ResultStatus), nameof(HasResultStatusError) }) OnPropertyChanged(name);
+        OnPropertyChanged(nameof(CanOpenLetterAttachments));
+        OnPropertyChanged(nameof(LetterAttachmentsHint));
         OpenResultCommand.NotifyCanExecuteChanged(); GenerateResultCommand.NotifyCanExecuteChanged();
     }
     private void ResultTextEdited(string value)

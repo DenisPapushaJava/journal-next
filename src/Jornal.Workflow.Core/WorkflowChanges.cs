@@ -38,7 +38,7 @@ public static partial class WorkflowChanges
         return workspace with { Employees = workspace.Employees.Select(e => e.Id == current.Id ? e with { IsTechnologistArchived = true } : e).ToArray() };
     }
     public static WorkflowWorkspace UpdateOrder(WorkflowWorkspace workspace, Guid orderId, long expectedVersion,
-        Guid managerId, Guid technologistId, string? blcb, Guid actorId, DateTimeOffset at)
+        Guid managerId, Guid technologistId, string? blcb, Guid actorId, DateTimeOffset at, Guid? customerId = null)
     {
         var order = RequireActiveOrder(workspace, orderId, expectedVersion);
         if (!workspace.Employees.Any(e => e.Id == managerId) ||
@@ -46,8 +46,11 @@ public static partial class WorkflowChanges
             !workspace.Employees.Any(e => e.Id == actorId && e.CanWork)) throw new WorkflowValidationException("Выберите действующего технолога из списка.");
         blcb = string.IsNullOrWhiteSpace(blcb) ? null : blcb.Trim();
         if (blcb?.Length > 255) throw new WorkflowValidationException("Номер БЛЦБ — до 255 символов.");
-        if (order.ManagerId == managerId && order.TechnologistId == technologistId && order.Blcb == blcb) return workspace;
-        var saved = order with { ManagerId = managerId, TechnologistId = technologistId, Blcb = blcb,
+        var desiredCustomerId = customerId ?? order.CustomerId;
+        if (customerId is not null && !workspace.Customers.Any(c => c.Id == customerId))
+            throw new WorkflowValidationException("Заказчик недоступен.");
+        if (order.CustomerId == desiredCustomerId && order.ManagerId == managerId && order.TechnologistId == technologistId && order.Blcb == blcb) return workspace;
+        var saved = order with { CustomerId = desiredCustomerId, ManagerId = managerId, TechnologistId = technologistId, Blcb = blcb,
             UpdatedAt = at, Version = order.Version + 1 };
         return workspace with { Orders = workspace.Orders.Select(o => o.Id == order.Id ? saved : o).ToArray() };
     }
@@ -55,16 +58,14 @@ public static partial class WorkflowChanges
     public static WorkflowWorkspace CreateOrder(WorkflowWorkspace workspace, string customerName, Guid managerId, Guid technologistId,
         Guid actorId, DateTimeOffset at, out Guid orderId)
     {
-        var name = customerName.Trim();
-        if (name.Length is 0 or > 255) throw new WorkflowValidationException("Укажите заказчика.");
         if (!workspace.Employees.Any(e => e.Id == managerId) || !workspace.Employees.Any(e => e.Id == technologistId && e.CanWork) || !workspace.Employees.Any(e => e.Id == actorId && e.CanWork))
             throw new WorkflowValidationException("Выберите менеджера и технолога.");
-        var customer = workspace.Customers.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) ?? new(Guid.NewGuid(), name);
+        var (next, customer) = ResolveCustomerName(workspace, customerName);
         orderId = Guid.NewGuid();
         var order = new WorkflowOrder(orderId, workspace.Orders.Select(o => o.Number).DefaultIfEmpty().Max() + 1,
             customer.Id, managerId, technologistId, null, 1, at, at, [])
         { ReferenceNumber = WorkflowOrderNumbers.Allocate(workspace.Orders.Select(o => o.ReferenceNumber).ToHashSet(StringComparer.Ordinal), at), CreatedById = actorId };
-        return workspace with { Customers = workspace.Customers.Any(c => c.Id == customer.Id) ? workspace.Customers : [.. workspace.Customers, customer], Orders = [order, .. workspace.Orders] };
+        return next with { Orders = [order, .. workspace.Orders] };
     }
 
     public static WorkflowWorkspace SetRate(WorkflowWorkspace workspace, CuttingRate rate)

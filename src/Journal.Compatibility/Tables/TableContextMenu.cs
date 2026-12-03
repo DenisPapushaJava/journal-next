@@ -25,6 +25,7 @@ internal sealed class TableContextMenu : IDisposable
     {
         _table = table; _canOpen = canOpen; _populate = populate; _selectionChanged = selectionChanged;
         table.ContextMenu = Menu;
+        Menu.Closed += OnMenuClosed;
         table.AddHandler(InputElement.PointerPressedEvent, OnPointerPressed, RoutingStrategies.Tunnel);
         table.AddHandler(InputElement.ContextRequestedEvent, OnContextRequested, RoutingStrategies.Tunnel);
         table.AddHandler(InputElement.KeyUpEvent, JournalMenu.OnContextKeyUp, RoutingStrategies.Tunnel);
@@ -68,9 +69,7 @@ internal sealed class TableContextMenu : IDisposable
             if (!byPointer) item = _table.SelectedItem ?? _table.SelectedItems.Cast<object>().FirstOrDefault();
             if (item is not null) Select(item);
         }
-        Close();
-        Menu.Items.Clear();
-        _populate(new(item, column, header is not null), Menu);
+        Populate(new(item, column, header is not null));
         if (Menu.Items.Count == 0) e.Handled = true;
         else if (!byPointer && item is not null && header is null)
         {
@@ -79,6 +78,30 @@ internal sealed class TableContextMenu : IDisposable
                 .FirstOrDefault(row => row.IsEffectivelyVisible && ReferenceEquals(row.DataContext, item));
             if (row is not null) e.Source = row;
         }
+    }
+
+    internal void OpenForItem(Control anchor, object item)
+    {
+        if (!_canOpen()) return;
+        Select(item);
+        Populate(new(item, null, false));
+        if (Menu.Items.Count == 0) return;
+        Menu.PlacementTarget = anchor;
+        Menu.Placement = PlacementMode.BottomEdgeAlignedRight;
+        Menu.Open(_table);
+    }
+
+    private void OnMenuClosed(object? sender, RoutedEventArgs e)
+    {
+        Menu.ClearValue(ContextMenu.PlacementTargetProperty);
+        Menu.ClearValue(ContextMenu.PlacementProperty);
+    }
+
+    private void Populate(TableMenuTarget target)
+    {
+        Close();
+        Menu.Items.Clear();
+        _populate(target, Menu);
     }
 
     private void OnSelectionChanged(object? sender, SelectionChangedEventArgs e) => Close();
@@ -93,6 +116,7 @@ internal sealed class TableContextMenu : IDisposable
         _table.RemoveHandler(InputElement.KeyUpEvent, JournalMenu.OnContextKeyUp);
         _table.SelectionChanged -= OnSelectionChanged;
         _table.Sorting -= OnSorting;
+        Menu.Closed -= OnMenuClosed;
         _table.ContextMenu = null;
     }
 }

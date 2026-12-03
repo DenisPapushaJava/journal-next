@@ -132,6 +132,12 @@ public sealed class WorkflowManagerMapsTests
             Assert.Equal(shouldMerge && !wordFails, File.Exists(output));
             Assert.Equal(reportBytes, await File.ReadAllBytesAsync(report, Token));
             Assert.Equal([report], WorkflowReportFiles.ListReports(folder, hans.ImportProfile).Select(file => file.Path));
+            var letterFolder = Path.Combine(Path.GetDirectoryName(folder)!, WorkflowLetterAttachments.FolderName);
+            Assert.True(File.Exists(Path.Combine(letterFolder, Path.GetFileName(report))), f.Model.ResultStatus);
+            if (cardCount == 1 && !pdf)
+                Assert.Equal("card 1", await File.ReadAllTextAsync(Path.Combine(letterFolder, "Лист-1.DOC"), Token));
+            else
+                Assert.Equal(shouldMerge && !wordFails, File.Exists(Path.Combine(letterFolder, Path.GetFileName(output))));
             if (!shouldMerge)
             {
                 Assert.Empty(f.Model.ManagerMapsNotice);

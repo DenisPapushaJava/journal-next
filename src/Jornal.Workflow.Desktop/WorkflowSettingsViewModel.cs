@@ -61,7 +61,7 @@ public partial class WorkflowSettingsViewModel : ObservableObject, IDisposable
     public bool HasRootChanges => ProjectRoot != _originalRoot;
     public bool HasProfileChanges => ProfileName != _originalProfile.Name || ProfileColorArgb != _originalProfile.ColorArgb ||
         (!_employees.Any(e => e.Id == _originalProfile.EmployeeId) && !string.IsNullOrWhiteSpace(ProfileName));
-    public bool HasChanges => HasRootChanges || HasProfileChanges || HasShopRootChanges || HasOfficeCopiesRootChanges || HasCalculationExchangeRootChanges || HasHansMapChanges || HasManagerMapFormatChanges;
+    public bool HasChanges => HasRootChanges || HasProfileChanges || HasShopRootChanges || HasOfficeCopiesRootChanges || HasCalculationExchangeRootChanges || HasHansMapChanges || HasLetterFileChanges;
     public bool CanEdit => !IsBusy && !IsExporting && !Updates.IsApplying;
     public string CloseLabel => HasChanges ? "Отмена" : "Закрыть";
     public bool IsSaveVisible => IsProfile || IsStorage;
@@ -111,7 +111,7 @@ public partial class WorkflowSettingsViewModel : ObservableObject, IDisposable
         catch (OperationCanceledException) { Status = "Операция отменена. Обновите журнал перед повтором."; }
         finally { IsBusy = false; }
     }
-    private bool CanSave => CanEdit && (IsProfile ? HasProfileChanges || HasHansMapChanges || HasManagerMapFormatChanges :
+    private bool CanSave => CanEdit && (IsProfile ? HasProfileChanges || HasHansMapChanges || HasLetterFileChanges :
         IsStorage && (HasRootChanges || HasShopRootChanges || HasOfficeCopiesRootChanges || HasCalculationExchangeRootChanges));
 
     public WorkflowSettingsViewModel(string workspacePath, Func<WorkflowWorkspace> snapshot,
@@ -125,6 +125,7 @@ public partial class WorkflowSettingsViewModel : ObservableObject, IDisposable
         Journal = journal; Updates.PropertyChanged += OnUpdatesChanged; Journal.PropertyChanged += OnJournalAvailabilityChanged;
         _originalProfile = profile(); ReloadRoot(); ReloadProfile(); ReloadShopRoot(); ReloadOfficeCopiesRoot(); ReloadCalculationExchangeRoot(); ReloadHansMaps(); ReloadResultPricing();
         _originalManagerMapsAsPdf = _managerMapsAsPdf = Journal.ManagerMapsAsPdf;
+        ZipLetterAttachments = _originalZipLetterAttachments = Journal.ZipLetterAttachments;
         Changed();
     }
     private void ReloadRoot()
@@ -244,7 +245,7 @@ public partial class WorkflowSettingsViewModel : ObservableObject, IDisposable
                     ReloadProfile(); Status = "Цвет сохранён в БД. Технолог выбран на этом компьютере.";
                 }
                 if (HasHansMapChanges) await SaveHansMapsAsync(token);
-                if (Error is null && HasManagerMapFormatChanges) await SaveManagerMapFormatAsync(token);
+                if (Error is null && HasLetterFileChanges) await SaveLetterFileSettingsAsync(token);
             }
             else if (IsStorage)
             {
