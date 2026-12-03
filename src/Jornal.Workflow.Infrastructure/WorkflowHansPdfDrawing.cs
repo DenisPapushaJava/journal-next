@@ -20,8 +20,9 @@ internal static class WorkflowHansPdfDrawing
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
     private static readonly Regex TextBlock = new(
         @"(?m)^BT\b[\s\S]*?\bET\b", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+    // HansLaser marks 6 and 9 with a dot to distinguish them when the part is rotated.
     private static readonly Regex NumberBlock = new(
-        $@"\ABT{Space}(?:(?<font>/F[0-9]+){Space}(?<size>{Number}){Space}Tf{Space})?(?<matrix>{Matrix}){Space}Tm{Space}(?<color>(?:0{Space}[gG]{Space})*)(?:(?<spacing>{Number}){Space}Tc[ \t]*)?\[\((?<text>[0-9]{{1,6}})\)\][ \t]*TJ{Space}ET\z",
+        $@"\ABT{Space}(?:(?<font>/F[0-9]+){Space}(?<size>{Number}){Space}Tf{Space})?(?<matrix>{Matrix}){Space}Tm{Space}(?<color>(?:0{Space}[gG]{Space})*)(?:(?<spacing>{Number}){Space}Tc[ \t]*)?(?<array>\[)\((?<text>[0-9]{{1,6}}|[69]\.)\)\][ \t]*TJ{Space}ET\z",
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
     // The import document is still in memory. Its pages will be copied to the output only after validation.
@@ -190,15 +191,30 @@ internal static class WorkflowHansPdfDrawing
             }
             if (font is null || !IsExpectedFont(font, allowBold: true)) return null;
             black |= Regex.IsMatch(number.Groups["color"].Value, @"0\s+g\b");
-            if (number.Groups["spacing"].Success) spacing = Parse(number.Groups["spacing"].Value);
-            if (!black || !NearZero(spacing)) return null;
+            var partSpacing = number.Groups["spacing"];
+            if (partSpacing.Success) spacing = Parse(partSpacing.Value);
+            if (!black) return null;
             var original = number.Groups["matrix"];
             var transform = Coordinates(original);
             if (!IsPartReflection(transform, expected.Escapement)) return null;
             var cellAdvance = GlyphAdvance(font, digits, size);
             if (cellAdvance <= 0) return null;
-            replacements.Add((block, block.Value.Remove(original.Index, original.Length)
-                .Insert(original.Index, CorrectedMatrix(transform, cellAdvance * digits.Length))));
+            var shift = cellAdvance * digits.Length;
+            var correctedBlock = block.Value;
+            if (!NearZero(spacing))
+            {
+                // Word uses reverse spacing for the dotted marks, as it does for the dimensions.
+                var fixedSpacing = -2 * cellAdvance - spacing;
+                if (!digits.EndsWith('.') || Math.Abs(fixedSpacing) > .2 * cellAdvance) return null;
+                shift = cellAdvance;
+                // Tc is inherited by the next block, so restore its original value after drawing.
+                correctedBlock = correctedBlock.Insert(correctedBlock.Length - 2, Format(spacing) + " Tc\n");
+                correctedBlock = partSpacing.Success
+                    ? correctedBlock.Remove(partSpacing.Index, partSpacing.Length).Insert(partSpacing.Index, Format(fixedSpacing))
+                    : correctedBlock.Insert(number.Groups["array"].Index, Format(fixedSpacing) + " Tc");
+            }
+            replacements.Add((block, correctedBlock.Remove(original.Index, original.Length)
+                .Insert(original.Index, CorrectedMatrix(transform, shift))));
         }
 
         var updated = new StringBuilder(content.Length);

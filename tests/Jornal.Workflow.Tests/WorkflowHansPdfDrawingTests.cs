@@ -48,9 +48,10 @@ public sealed class WorkflowHansPdfDrawingTests
         """;
 
     [Theory]
-    [InlineData("\n")]
-    [InlineData("\r\n")]
-    public void CorrectsSheetDimensionsAndPartNumbersInTheImportedPageWithoutRewritingGeometry(string lineEnd)
+    [InlineData("\n", "42")]
+    [InlineData("\r\n", "42")]
+    [InlineData("\r\n", "6.")]
+    public void CorrectsSheetDimensionsAndPartNumbersInTheImportedPageWithoutRewritingGeometry(string lineEnd, string part)
     {
         var folder = Directory.CreateTempSubdirectory("next-hans-pdf-");
         try
@@ -58,8 +59,9 @@ public sealed class WorkflowHansPdfDrawingTests
             var source = Path.Combine(folder.FullName, "source.doc");
             var export = Path.Combine(folder.FullName, "export.pdf");
             var bundle = Path.Combine(folder.FullName, "bundle.pdf");
-            WriteSource(source, "42");
-            var wordDrawing = Drawing.ReplaceLineEndings(lineEnd);
+            WriteSource(source, part);
+            var wordDrawing = (part == "6." ? Drawing.Replace("0 Tc[(42)]", "-12 Tc[(6.)]", StringComparison.Ordinal)
+                .Replace("[(7)] TJ", "0 Tc[(7)] TJ", StringComparison.Ordinal) : Drawing).ReplaceLineEndings(lineEnd);
             WriteExport(export, wordDrawing);
             using (var input = PdfReader.Open(export, PdfDocumentOpenMode.Import))
             {
@@ -74,8 +76,16 @@ public sealed class WorkflowHansPdfDrawingTests
             var operators = corrected.ReplaceLineEndings("\n");
             Assert.Contains("1 0 0 1 44 90 Tm\n1 0 0 rg\n0 Tc[(850.0)]", operators);
             Assert.Contains("0 1 -1 0 90 54 Tm\n[(1500.0)]", operators);
-            Assert.Contains("1 0 0 1 48 50 Tm\n0 g\n0 Tc[(42)]", operators);
-            Assert.Contains("0 1 -1 0 80 69 Tm\n[(7)]", operators);
+            if (part == "6.")
+            {
+                Assert.Contains("1 0 0 1 54 50 Tm\n0 g\n0 Tc[(6.)] TJ\n-12 Tc\nET", operators);
+                Assert.Contains("0 1 -1 0 80 69 Tm\n0 Tc[(7)] TJ", operators);
+            }
+            else
+            {
+                Assert.Contains("1 0 0 1 48 50 Tm\n0 g\n0 Tc[(42)]", operators);
+                Assert.Contains("0 1 -1 0 80 69 Tm\n[(7)]", operators);
+            }
             Assert.Contains("-1 0 0 -1 81 45 Tm\n[(3)]", operators);
             Assert.Contains("0 -1 1 0 60 31 Tm\n[(5)]", operators);
             Assert.Equal(wordDrawing, ReadOriginalExport(export));
