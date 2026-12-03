@@ -95,7 +95,6 @@ public partial class WorkflowViewModel
         if (JsonSerializer.Serialize(_workspace with { Version = 0 }) == JsonSerializer.Serialize(book with { Version = 0 }))
         { _workspace = book; return; }
         var old = CurrentOrder; var dirty = HasCurrentCardEdits;
-        var managerEdited = old is not null && !ManagerName.Trim().Equals(EmployeeName(old.ManagerId), StringComparison.OrdinalIgnoreCase);
         var noSelection = SelectedOrder is null;
         CaptureCard(); var state = _openOrderId is { } id ? _cards.GetValueOrDefault(id) : null;
         BackgroundListApplying?.Invoke();
@@ -113,7 +112,7 @@ public partial class WorkflowViewModel
                 }
                 else if (!dirty && current.Version != CardVersion)
                 { LoadOrder(current); if (state is not null) RestoreCard(current, state); }
-                else if (current.Version == CardVersion && !managerEdited) ManagerName = EmployeeName(current.ManagerId);
+                else LoadOrderNames(current, state?.ManagerEdit, state?.CustomerEdit);
             }
             RefreshOrders(preserveRows: true);
             if (noSelection || !IsOrderOpen)

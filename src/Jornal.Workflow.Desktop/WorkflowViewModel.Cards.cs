@@ -7,7 +7,7 @@ public partial class WorkflowViewModel
     private sealed record PlanState(bool IsOpen, Guid? MachineId, string Thickness,
         Guid? RedoItem, CuttingProject? Prepared, bool HasBending = false);
     private sealed record CardState(long Version, bool HasEdits, SpecificationDraft[] Drafts, Guid? SelectedDraftId,
-        Guid? SelectedProjectId, string ManagerName, Guid? TechnologistId, string? Blcb,
+        Guid? SelectedProjectId, string? ManagerEdit, string? CustomerEdit, Guid? TechnologistId, string? Blcb,
         string Result, bool ResultExpanded, bool ResultStale, PlanState Plan, bool LetterOnly = false, int TabIndex = 0,
         WorkflowOrder? SourceOrder = null, string? GeneratedResult = null, CuttingTaskEdit? TaskEdit = null);
     private readonly Dictionary<Guid, CardState> _cards = [];
@@ -28,7 +28,7 @@ public partial class WorkflowViewModel
     {
         if (CurrentOrder is not { } order || IsCreating) return;
         _cards[order.Id] = new(CardVersion, HasCurrentCardEdits, Drafts.ToArray(), SelectedDraft?.Id,
-            SelectedProject?.Project.Id, ManagerName, Technologist?.Id, Blcb,
+            SelectedProject?.Project.Id, HasManagerEdit ? ManagerName : null, HasCustomerEdit ? OrderCustomerName : null, Technologist?.Id, Blcb,
             ResultText, IsResultExpanded, ResultIsStale, new(IsPlanning, PlanMachine?.Id,
                 PlanThickness, _redoItem, _preparedProject, PlanHasBending), TabIndex: OrderTabIndex, SourceOrder: order, GeneratedResult: _generatedResultText,
             TaskEdit: _cuttingTaskEdit);
@@ -40,7 +40,7 @@ public partial class WorkflowViewModel
         IsPlanning = false; _preparedProject = null; _redoItem = null;
         LoadOrder(order);
         if (state is not null) RestoreCard(order, state);
-        RefreshOrders(); OnPropertyChanged(nameof(HasPendingEdits));
+        RefreshOrders(preserveRows: true); OnPropertyChanged(nameof(HasPendingEdits));
     }
     private void RestoreCard(WorkflowOrder order, CardState state)
     {
@@ -48,7 +48,7 @@ public partial class WorkflowViewModel
         if (!state.LetterOnly && (state.HasEdits || state.Version == order.Version))
         {
             Drafts.Clear(); foreach (var draft in state.Drafts) Drafts.Add(draft);
-            ManagerName = state.ManagerName;
+            LoadOrderNames(order, state.ManagerEdit, state.CustomerEdit);
             Technologist = Employees.SingleOrDefault(e => e.Id == state.TechnologistId);
             Blcb = state.Blcb;
             PlanMachine = _workspace.Machines.SingleOrDefault(m => m.Id == state.Plan.MachineId);

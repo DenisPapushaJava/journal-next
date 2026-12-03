@@ -8,8 +8,20 @@ namespace Jornal.Workflow.Infrastructure;
 public static class WorkflowManagerMapBundle
 {
     internal const string MarkerFolder = ".workflow-manager-maps";
-    internal const string FileSuffix = "-Блок-Карта";
+    public const string FileSuffix = "-Блок-Карта";
     internal const string PreviousFileSuffix = " — карты раскроя";
+
+    public static bool IsDocBundleName(string name) =>
+        name.EndsWith(FileSuffix + ".doc", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith(FileSuffix + ".Gnf.doc", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith(PreviousFileSuffix + ".doc", StringComparison.OrdinalIgnoreCase);
+
+    internal static IEnumerable<string> CardFiles(string folder, IReadOnlySet<string>? excludedCards = null) =>
+        ShopFileSystem.CandidateFiles(folder, [".doc"]).Where(path =>
+        {
+            var name = Path.GetFileName(path);
+            return !IsDocBundleName(name) && excludedCards?.Contains(name) != true;
+        });
     private sealed record BundleVersion(string InputsHash, string OutputHash)
     {
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -25,7 +37,7 @@ public static class WorkflowManagerMapBundle
     public static bool HasMultipleCards(CuttingProject project) => CountAvailableCards(project) == 2;
     public static int CountAvailableCards(CuttingProject project) => CountAvailableCards(project, limit: 2);
 
-    private static int CountAvailableCards(CuttingProject project, int limit)
+    private static int CountAvailableCards(CuttingProject project, int limit, IReadOnlySet<string>? excludedCards = null)
     {
         if (project.NativePath is not { } path || !Path.IsPathFullyQualified(path) || Path.GetDirectoryName(path) is not { } folder)
             return 0;
@@ -33,7 +45,7 @@ public static class WorkflowManagerMapBundle
         {
             ShopFileSystem.RequireOrdinaryPath(folder);
             return Directory.Exists(folder)
-                ? WorkflowHansShopMaps.WithoutPairedGnf(ShopFileSystem.CandidateFiles(folder, [".doc"]).ToArray())
+                ? WorkflowHansShopMaps.WithoutPairedGnf(CardFiles(folder, excludedCards).ToArray())
                     .Where(p => new FileInfo(p).Length > 0).Take(limit).Count()
                 : 0;
         }
@@ -41,35 +53,38 @@ public static class WorkflowManagerMapBundle
     }
 
     public static async Task<string?> CreateAsync(CuttingProject project, WorkflowMachine machine, ShopMapBundle format, IWorkflowWordMapEditor? word,
-        Func<CancellationToken, Task> validate, CancellationToken token)
+        Func<CancellationToken, Task> validate, CancellationToken token, bool includeSingleDoc = false, string? outputFolder = null,
+        IReadOnlySet<string>? excludedCards = null)
     {
         if (!Supports(project, machine) || format is not (ShopMapBundle.Doc or ShopMapBundle.Pdf)) return null;
         var folder = Path.GetDirectoryName(project.NativePath!)!;
-        var minimum = format == ShopMapBundle.Pdf ? 1 : 2;
-        if (CountAvailableCards(project, minimum) < minimum) return null;
-        var plan = await WorkflowShopDiscovery.DiscoverProjectAsync(project, machine, "", false, token, word, mapsOnly: true);
+        var minimum = format == ShopMapBundle.Pdf || includeSingleDoc ? 1 : 2;
+        if (CountAvailableCards(project, minimum, excludedCards) < minimum) return null;
+        var plan = await WorkflowShopDiscovery.DiscoverProjectAsync(project, machine, "", false, token, word, mapsOnly: true, excludedCards: excludedCards);
         if (plan.Problem is { } problem) throw new WorkflowValidationException(problem);
         var candidates = plan.Files.Where(f => !f.Ignored && (f.Length > 0 || !f.IsReadable)).ToArray();
         if (candidates.FirstOrDefault(f => !f.IsReadable || (!f.Suggested && !f.ConfirmedProjectLink)) is { } uncertain)
             throw new WorkflowValidationException($"Карта «{uncertain.Name}»: {uncertain.Reason}");
         if (candidates.Length < minimum) return null;
+        if (format == ShopMapBundle.Doc && candidates.Length == 1) return candidates[0].SourcePath;
         var name = project.Name + FileSuffix + (format == ShopMapBundle.Doc ? ".doc" : ".pdf");
         return await PublishAsync(project, name, format, candidates, plan,
-            plan.Files.Select(f => f.Name).Order(StringComparer.Ordinal).ToArray(), word, validate, token);
+            plan.Files.Select(f => f.Name).Order(StringComparer.Ordinal).ToArray(), word, validate, token, outputFolder: outputFolder,
+            excludedCards: excludedCards);
     }
 
     public static async Task<string?> CreateGnfAsync(CuttingProject project, WorkflowMachine machine, IWorkflowWordMapEditor? word,
-        Func<CancellationToken, Task> validate, CancellationToken token)
+        Func<CancellationToken, Task> validate, CancellationToken token, string? outputFolder = null, IReadOnlySet<string>? excludedCards = null)
     {
         if (!Supports(project, machine)) return null;
         var folder = Path.GetDirectoryName(project.NativePath!)!;
         ShopFileSystem.RequireOrdinaryPath(folder);
         if (!Directory.Exists(folder)) return null;
-        var paths = ShopFileSystem.CandidateFiles(folder, [".doc"]).Take(2001).ToArray();
+        var paths = CardFiles(folder, excludedCards).Take(2001).ToArray();
         if (paths.Length > 2000) return null; // The ordinary picker reports the folder limit.
         var pairs = WorkflowHansShopMaps.FindGnfPairs(paths);
         if (pairs.Count < 2) return null;
-        var plan = await WorkflowShopDiscovery.DiscoverProjectAsync(project, machine, "", false, token, word, mapsOnly: true);
+        var plan = await WorkflowShopDiscovery.DiscoverProjectAsync(project, machine, "", false, token, word, mapsOnly: true, excludedCards: excludedCards);
         if (plan.Problem is { } problem) throw new WorkflowValidationException(problem);
         var ordinaryByPath = plan.Files.Where(f => !f.Ignored).ToDictionary(f => f.SourcePath, StringComparer.Ordinal);
         var cards = new List<ShopFile>();
@@ -88,19 +103,21 @@ public static class WorkflowManagerMapBundle
         }
         if (cards.Count < 2) return null;
         return await PublishAsync(project, project.Name + FileSuffix + ".Gnf.doc", ShopMapBundle.Doc, cards.ToArray(), plan,
-            paths.Select(Path.GetFileName).Cast<string>().Order(StringComparer.Ordinal).ToArray(), word, validate, token, pairedCards);
+            paths.Select(Path.GetFileName).Cast<string>().Order(StringComparer.Ordinal).ToArray(), word, validate, token, pairedCards, outputFolder, excludedCards);
     }
 
     private static async Task<string> PublishAsync(CuttingProject project, string name, ShopMapBundle format,
         ShopFile[] candidates, ShopProjectFiles plan, string[] expectedNames, IWorkflowWordMapEditor? word,
-        Func<CancellationToken, Task> validate, CancellationToken token, IReadOnlyDictionary<string, ShopFile>? pairedCards = null)
+        Func<CancellationToken, Task> validate, CancellationToken token, IReadOnlyDictionary<string, ShopFile>? pairedCards = null,
+        string? outputFolder = null, IReadOnlySet<string>? excludedCards = null)
     {
         var folder = Path.GetDirectoryName(project.NativePath!)!;
-        var state = Path.Combine(folder, MarkerFolder);
+        outputFolder ??= folder;
+        var state = Path.Combine(outputFolder, MarkerFolder);
         ShopFileSystem.RequireOrdinaryPath(state);
         if (!WorkflowWindowsFolderName.IsValid(name))
             throw new WorkflowValidationException($"Невозможно сохранить «{name}». Проверьте имя проекта.");
-        var output = Path.Combine(folder, name);
+        var output = Path.Combine(outputFolder, name);
         var receiptPath = Path.Combine(state, name);
         var sources = pairedCards is null ? candidates : candidates.Concat(pairedCards.Values).ToArray();
         var inputs = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
@@ -120,7 +137,9 @@ public static class WorkflowManagerMapBundle
             ShopFileSystem.RequireOrdinaryPath(gatePath);
             using var gate = new FileStream(gatePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             await validate(token);
-            if (!ShopFileSystem.CandidateNames(folder, [".doc"], hans: pairedCards is null).SequenceEqual(expectedNames))
+            var sourcePaths = CardFiles(folder, excludedCards).ToArray();
+            if (pairedCards is null) sourcePaths = WorkflowHansShopMaps.WithoutPairedGnf(sourcePaths);
+            if (!sourcePaths.Select(Path.GetFileName).Order(StringComparer.Ordinal).SequenceEqual(expectedNames))
                 throw new WorkflowValidationException("Состав карт изменился. Объедините карты повторно.");
             foreach (var file in sources)
                 if (await ShopFileSystem.FingerprintAsync(file.SourcePath, token) != (file.Length, file.Sha256))

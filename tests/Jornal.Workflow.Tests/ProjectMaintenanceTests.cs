@@ -33,11 +33,24 @@ public sealed class ProjectMaintenanceTests
 
     [Theory]
     [InlineData("Лазер", 8, ".rcam")]
+    [InlineData("Плазма", 6, ".rcam")]
+    [InlineData("Газо-кислородная", 6, ".rcam")]
     [InlineData("HansLaser", 4, ".Dsp")]
-    public async Task EmptyProjectRenamesDirectoryAndNativeFileWhileKeepingIdentityAndTime(string machine, int thickness, string extension)
+    [InlineData("ГАР", 6, ".dig")]
+    [InlineData("Труборез", 6, ".aucb")]
+    public async Task EmptyProjectWithAttachmentsCanChangeParametersAndKeepsIdentityAndFiles(string machine, int thickness, string extension)
     {
         using var f = new ProjectFixture(); await f.InitializeAsync(); var original = await f.AddAsync();
         await f.Model.SetPlannedProjectBendingAsync(original.Id, true); Assert.Null(f.Model.Error);
+        var source = Path.GetDirectoryName(original.NativePath!)!;
+        var drawing = Path.Combine("Чертежи", "Деталь.dxf");
+        var bending = Path.Combine(WorkflowBendingFiles.FolderName, "Эскиз.txt");
+        Directory.CreateDirectory(Path.Combine(source, "Чертежи"));
+        await File.WriteAllTextAsync(Path.Combine(source, drawing), "Чертёж", Token);
+        await File.WriteAllTextAsync(Path.Combine(source, bending), "Гибка", Token);
+        await ProjectFixture.WriteAsync(original);
+        var report = Path.GetFileName(ProjectFixture.ReportPath(original));
+        var reportBytes = await File.ReadAllBytesAsync(ProjectFixture.ReportPath(original), Token);
         var book = await f.Store.ReadAsync(Token); var order = book.Orders[0]; var target = book.Machines.Single(m => m.Name == machine);
         var changed = await new WorkflowProjectMaintenance(f.Store).RenameAsync(order.Id, order.Version, original.Id,
             target.Id, thickness, order.TechnologistId, Token);
@@ -49,7 +62,11 @@ public sealed class ProjectMaintenanceTests
         Assert.Equal(project.Name + extension, Path.GetFileName(project.NativePath));
         Assert.Equal(0, new FileInfo(project.NativePath!).Length);
         Assert.True(project.HasPlannedBending);
-        Assert.True(Directory.Exists(Path.Combine(Path.GetDirectoryName(project.NativePath!)!, WorkflowBendingFiles.FolderName)));
+        var newFolder = Path.GetDirectoryName(project.NativePath!)!;
+        Assert.Equal("Чертёж", await File.ReadAllTextAsync(Path.Combine(newFolder, drawing), Token));
+        Assert.Equal("Гибка", await File.ReadAllTextAsync(Path.Combine(newFolder, bending), Token));
+        Assert.Equal(reportBytes, await File.ReadAllBytesAsync(Path.Combine(newFolder, report), Token));
+        Assert.False(File.Exists(Path.Combine(newFolder, Path.GetFileName(original.NativePath!))));
         Assert.False(Directory.Exists(Path.GetDirectoryName(original.NativePath)));
         Assert.Single(Directory.GetFiles(Path.Combine(book.ProjectRoot!, ".workflow-names")));
         // The persistent ownership receipt permits a second correction, without fabricating another project.
@@ -58,26 +75,39 @@ public sealed class ProjectMaintenanceTests
         Assert.Single(changed.Orders[0].Projects); Assert.Equal(thickness + 1, changed.Orders[0].Projects[0].ThicknessMm);
     }
 
-    [Theory]
-    [InlineData("filled")]
-    [InlineData("report")]
-    [InlineData("directory")]
-    [InlineData("bending-file")]
-    public async Task WorkingFilesCannotBeRenamedAndDoNotLeaveAnIntent(string kind)
+    [Fact]
+    public async Task NonemptyNativeFileCannotBeRenamedAndDoesNotLeaveAnIntent()
     {
         using var f = new ProjectFixture(); await f.InitializeAsync(); var project = await f.AddAsync();
-        var folder = Path.GetDirectoryName(project.NativePath)!;
-        if (kind == "filled") await File.WriteAllTextAsync(project.NativePath!, "Рабочий проект", Token);
-        if (kind == "report") await ProjectFixture.WriteAsync(project);
-        if (kind == "directory") Directory.CreateDirectory(Path.Combine(folder, "Чертежи"));
-        if (kind == "bending-file")
-            await File.WriteAllTextAsync(Path.Combine(await WorkflowBendingFiles.EnsureAsync(project, Token), "Эскиз.txt"), "Эскиз", Token);
+        await File.WriteAllBytesAsync(project.NativePath!, [42], Token);
         var before = await f.Store.ReadAsync(Token); var order = before.Orders[0];
         var error = await Assert.ThrowsAsync<ProjectFileFailure>(() => new WorkflowProjectMaintenance(f.Store).RenameAsync(
             order.Id, order.Version, project.Id, project.MachineId, 8, order.TechnologistId, Token));
         Assert.Equal(ProjectFileFailureKind.Unsafe, error.Kind);
         var after = await f.Store.ReadAsync(Token); Assert.Equal(before.Version, after.Version);
-        Assert.Null(after.Orders[0].Projects[0].Rename); Assert.True(File.Exists(project.NativePath));
+        Assert.Null(after.Orders[0].Projects[0].Rename);
+        Assert.Equal(new byte[] { 42 }, await File.ReadAllBytesAsync(project.NativePath!, Token));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExistingEntryWithNewNativeNameBlocksBeforeWritingIntent(bool directory)
+    {
+        using var f = new ProjectFixture(); await f.InitializeAsync(); var project = await f.AddAsync();
+        var before = await f.Store.ReadAsync(Token); var order = before.Orders[0];
+        var machine = before.Machines.Single(m => m.Name == "ГАР");
+        var plan = WorkflowProjects.ProposeRename(project, machine, project.ThicknessMm, order.TechnologistId, DateTimeOffset.UtcNow);
+        var collision = Path.Combine(Path.GetDirectoryName(project.NativePath!)!, Path.GetFileName(plan.NativePath));
+        if (directory) Directory.CreateDirectory(collision);
+        var preserved = directory ? Path.Combine(collision, "Чертёж.dxf") : collision;
+        await File.WriteAllTextAsync(preserved, "Существующий файл", Token);
+        var error = await Assert.ThrowsAsync<ProjectFileFailure>(() => new WorkflowProjectMaintenance(f.Store).RenameAsync(
+            order.Id, order.Version, project.Id, machine.Id, project.ThicknessMm, order.TechnologistId, Token));
+        Assert.Equal(ProjectFileFailureKind.Collision, error.Kind);
+        Assert.Equal("Существующий файл", await File.ReadAllTextAsync(preserved, Token));
+        Assert.Equal(0, new FileInfo(project.NativePath!).Length);
+        Assert.Equal(before.Version, (await f.Store.ReadAsync(Token)).Version);
     }
 
     [Fact]
@@ -116,6 +146,8 @@ public sealed class ProjectMaintenanceTests
     public async Task SharingViolationAfterFileRenameHasDurableIntentAndCanResumeAfterReopening()
     {
         using var f = new ProjectFixture(); await f.InitializeAsync(); var project = await f.AddAsync();
+        const string attachment = "Чертёж.dxf";
+        await File.WriteAllTextAsync(Path.Combine(Path.GetDirectoryName(project.NativePath!)!, attachment), "Рабочие данные", Token);
         var before = await f.Store.ReadAsync(Token); var order = before.Orders[0]; var attempts = 0;
         var service = new WorkflowProjectMaintenance(f.Store, (_, _) =>
         {
@@ -136,6 +168,8 @@ public sealed class ProjectMaintenanceTests
         await editor.SaveCommand.ExecuteAsync(null); Assert.True(editor.WasSaved); Assert.Null(editor.Error);
         var after = await f.Store.ReadAsync(Token); Assert.Null(after.Orders[0].Projects[0].Rename);
         Assert.True(File.Exists(after.Orders[0].Projects[0].NativePath)); Assert.False(f.Model.HasPendingEdits);
+        var savedFolder = Path.GetDirectoryName(after.Orders[0].Projects[0].NativePath!)!;
+        Assert.Equal("Рабочие данные", await File.ReadAllTextAsync(Path.Combine(savedFolder, attachment), Token));
         Assert.Single(after.Orders[0].Projects);
     }
 

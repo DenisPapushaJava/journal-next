@@ -139,8 +139,10 @@ public sealed class WorkflowProjectRow(CuttingProject project, int itemNumber, s
     public bool CanCreateVariant => !remoteStorage && CanTrash;
     public string FolderHint => HasFolder ? remoteStorage ? "Открыть локальную копию проекта" : "Открыть папку проекта" : "Папка проекта не задана";
     private string? _shopFolderPath;
+    private string? _resolvedShopFolderPath;
     private ShopFolderAvailability _shopFolderAvailability;
-    public string? ShopFolderPath => _shopFolderPath;
+    internal string? PlannedShopFolderPath => _shopFolderPath;
+    public string? ShopFolderPath => _resolvedShopFolderPath ?? _shopFolderPath;
     public bool HasShopFolderPath => ShopFolderPath is not null;
     public bool CanOpenShopFolder => HasShopFolderPath && _shopFolderAvailability == ShopFolderAvailability.Available;
     public string ShopFolderHint => ShopFolderPath is not { } path ? "Для папки цеха нужны БЛЦБ, путь в настройках и рабочий проект" :
@@ -155,14 +157,18 @@ public sealed class WorkflowProjectRow(CuttingProject project, int itemNumber, s
         }) + "\n" + path;
     internal void ApplyShopFolderPath(string? path)
     {
-        if (!SetProperty(ref _shopFolderPath, path, nameof(ShopFolderPath))) return;
+        if (_shopFolderPath == path) return;
+        _shopFolderPath = path;
+        _resolvedShopFolderPath = null;
         _shopFolderAvailability = ShopFolderAvailability.Checking;
-        OnPropertyChanged(nameof(HasShopFolderPath)); OnPropertyChanged(nameof(CanOpenShopFolder)); OnPropertyChanged(nameof(ShopFolderHint));
+        OnPropertyChanged(nameof(ShopFolderPath)); OnPropertyChanged(nameof(HasShopFolderPath));
+        OnPropertyChanged(nameof(CanOpenShopFolder)); OnPropertyChanged(nameof(ShopFolderHint));
     }
-    internal void ApplyShopFolderAvailability(ShopFolderAvailability availability)
+    internal void ApplyShopFolderAvailability(ShopFolderAvailability availability, string? resolvedPath = null)
     {
-        if (_shopFolderAvailability == availability) return;
+        if (_shopFolderAvailability == availability && _resolvedShopFolderPath == resolvedPath) return;
         _shopFolderAvailability = availability;
+        if (SetProperty(ref _resolvedShopFolderPath, resolvedPath, nameof(ShopFolderPath))) OnPropertyChanged(nameof(HasShopFolderPath));
         OnPropertyChanged(nameof(CanOpenShopFolder)); OnPropertyChanged(nameof(ShopFolderHint));
     }
     public string DetailsHint => Name + "\nМатериал: " + Material + "\n" + State;

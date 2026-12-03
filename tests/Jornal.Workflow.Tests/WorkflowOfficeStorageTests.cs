@@ -1205,6 +1205,7 @@ public sealed partial class WorkflowOfficeStorageTests
         private readonly HttpClient _http;
         public Dictionary<string, string> Office { get; } = new(StringComparer.Ordinal);
         public List<string> Uploads { get; } = [];
+        public List<string> Downloads { get; } = [];
         public string DirectoryPath => _temp.DirectoryPath;
         public Guid Order { get; } = Guid.NewGuid();
         public Guid Project { get; } = Guid.NewGuid();
@@ -1214,6 +1215,7 @@ public sealed partial class WorkflowOfficeStorageTests
         public Func<WorkflowOfficeCalculationPreparation, CancellationToken, Task<WorkflowOfficePreparedCalculation>>? PrepareCalculation { get; set; }
         public Func<CancellationToken, Task>? BeforeUpload { get; set; }
         public bool ManifestUnavailable { get; set; }
+        public bool RejectFullManifest { get; set; }
         public HttpStatusCode? ManifestStatus { get; set; }
         public bool Offline { get; set; }
 
@@ -1246,9 +1248,10 @@ public sealed partial class WorkflowOfficeStorageTests
                 if (route.AbsolutePath.EndsWith("/calculation", StringComparison.Ordinal))
                     return Reply(await prepare((await request.Content!.ReadFromJsonAsync<WorkflowOfficeCalculationPreparation>(token))!, token));
             }
-            if (route.AbsolutePath.EndsWith("/files", StringComparison.Ordinal))
+            if (route.AbsolutePath.EndsWith("/files", StringComparison.Ordinal) || route.AbsolutePath.EndsWith("/shop-sources", StringComparison.Ordinal))
             {
                 if (Offline) throw new HttpRequestException("Нет связи с офисом.");
+                if (RejectFullManifest && route.Query.Length == 0) return new(HttpStatusCode.Conflict);
                 if (ManifestStatus is { } status) return new(status);
                 if (ManifestUnavailable) return new(HttpStatusCode.Conflict);
                 return new(HttpStatusCode.OK) { Content = JsonContent.Create(new
@@ -1256,8 +1259,12 @@ public sealed partial class WorkflowOfficeStorageTests
             }
             Assert.EndsWith("/file", route.AbsolutePath, StringComparison.Ordinal);
             var name = Uri.UnescapeDataString(route.Query["?path=".Length..]);
-            if (request.Method == HttpMethod.Get) return Office.TryGetValue(name, out var content)
-                ? new(HttpStatusCode.OK) { Content = new ByteArrayContent(Bytes(content)) } : new(HttpStatusCode.NotFound);
+            if (request.Method == HttpMethod.Get)
+            {
+                Downloads.Add(name);
+                return Office.TryGetValue(name, out var content)
+                    ? new(HttpStatusCode.OK) { Content = new ByteArrayContent(Bytes(content)) } : new(HttpStatusCode.NotFound);
+            }
             Assert.Equal(HttpMethod.Put, request.Method);
             if (BeforeUpload is { } before) await before(token);
             var matches = Office.TryGetValue(name, out var current)

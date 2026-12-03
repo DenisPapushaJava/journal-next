@@ -37,7 +37,7 @@ public partial class WorkflowViewModel
         if (RequiresDatabaseRefresh && !allowOfficeDraftRecovery) { SetCalculationNotice("Обновите журнал, чтобы проверить сохранение предыдущего расчёта.", CalculationTarget.Refresh); return false; }
         if (AuthorProblem is { } author) { SetCalculationNotice(author, CalculationTarget.Settings); return false; }
         if (HasHeaderChanges && (_loadedOrderSnapshot is not { } original ||
-            ManagerName.Trim() != EmployeeName(original.ManagerId) || Technologist?.Id != original.TechnologistId ||
+            HasCustomerEdit || HasManagerEdit || Technologist?.Id != original.TechnologistId ||
             (string.IsNullOrWhiteSpace(Blcb) ? null : Blcb.Trim()) != original.Blcb)) { SetCalculationNotice("Сохраните или отмените изменения реквизитов.", CalculationTarget.Header); return false; }
         if (IsPlanning) { SetCalculationNotice("Создайте проект или отмените ввод его параметров.", CalculationTarget.Project); return false; }
         if (order.HasProjectRename) { SetCalculationNotice("Завершите изменение параметров проекта.", CalculationTarget.Project, order.Projects.First(p => p.Rename is not null).Id); return false; }

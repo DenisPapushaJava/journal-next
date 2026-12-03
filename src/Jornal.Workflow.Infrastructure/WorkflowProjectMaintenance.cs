@@ -42,7 +42,11 @@ public sealed class WorkflowProjectMaintenance(IWorkflowWorkspaceStore store, Ac
             WorkflowServiceFiles.TryHide(leasePath);
             var folder = LocateFolder(source, target, project.Id);
             var actual = LocateNative(folder, project, plan);
-            ValidateContents(folder, actual, project.Id);
+            var renamedFile = Path.Combine(folder, Path.GetFileName(plan.NativePath));
+            ValidateNative(folder, actual, project.Id);
+            if (!actual.Equals(renamedFile, Comparison) && Path.Exists(renamedFile))
+                throw new ProjectFileFailure(ProjectFileFailureKind.Collision,
+                    $"В папке проекта уже есть «{Path.GetFileName(renamedFile)}». Освободите это имя и повторите изменение.", renamedFile);
             // Windows cannot rename a directory containing our own open file handle.
             // Protect the empty file through intent/file rename, then close it before moving the directory.
             using (var nativeLease = OpenEmpty(actual, folder))
@@ -58,13 +62,12 @@ public sealed class WorkflowProjectMaintenance(IWorkflowWorkspaceStore store, Ac
                 }
                 // Cancellation after the durable intent must not misreport a committed filesystem change.
                 EnsureReceipt(folder, project.Id);
-                var renamedFile = Path.Combine(folder, Path.GetFileName(plan.NativePath));
                 if (!actual.Equals(renamedFile, Comparison)) File.Move(actual, renamedFile, overwrite: false);
             }
             if (!folder.Equals(target, Comparison)) (moveDirectory ?? Directory.Move)(folder, target);
             // Reacquire and validate after the unlocked move; never confirm a file changed in that interval.
+            ValidateNative(target, plan.NativePath, project.Id);
             using var completedLease = OpenEmpty(plan.NativePath, target);
-            ValidateContents(target, plan.NativePath, project.Id);
             return await store.WriteOrderAsync(orderId, order.Version, current =>
                 WorkflowProjects.CompleteRename(current, orderId, order.Version, projectId, plan.Id), CancellationToken.None).ConfigureAwait(false);
         }
@@ -121,7 +124,7 @@ public sealed class WorkflowProjectMaintenance(IWorkflowWorkspaceStore store, Ac
         if (source.Equals(target, Comparison)) return source;
         if (Directory.Exists(source))
         {
-            if (Directory.Exists(target) || File.Exists(target))
+            if (Path.Exists(target))
                 throw new ProjectFileFailure(ProjectFileFailureKind.Collision, "Папка с новым именем уже существует. Её содержимое не будет перезаписано.", target);
             return source;
         }
@@ -138,20 +141,13 @@ public sealed class WorkflowProjectMaintenance(IWorkflowWorkspaceStore store, Ac
         throw new FileNotFoundException("Файл заготовки не найден.", original);
     }
 
-    private static void ValidateContents(string folder, string native, Guid id)
+    private static void ValidateNative(string folder, string native, Guid id)
     {
         RejectLinks(folder);
         if ((File.GetAttributes(native) & FileAttributes.ReparsePoint) != 0) throw Unsafe("Ссылки вместо файла проекта не переименовываются.", folder);
-        var entries = Directory.EnumerateFileSystemEntries(folder).Take(4).ToArray();
-        if (entries.Any(path => !path.Equals(native, Comparison) &&
-            !(Path.GetFileName(path) == Receipt && HasReceipt(folder, id)) && !IsEmptyBendingFolder(path)))
-            throw Unsafe("В папке уже есть рабочие файлы или отчёты. Изменение пустой заготовки недоступно; используйте другой вариант проекта.", folder);
+        if (Path.Exists(Path.Combine(folder, Receipt)) && !HasReceipt(folder, id))
+            throw Unsafe("Служебная запись в папке относится к другому проекту или повреждена. Проверьте папку проекта.", folder);
     }
-
-    private static bool IsEmptyBendingFolder(string path) =>
-        Path.GetFileName(path).Equals(WorkflowBendingFiles.FolderName, Comparison) &&
-        (File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory &&
-        !Directory.EnumerateFileSystemEntries(path).Any();
 
     private static void RejectLinks(string folder)
     {

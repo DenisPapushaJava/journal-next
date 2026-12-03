@@ -4,7 +4,10 @@ using System.Text;
 namespace Jornal.Workflow.Core;
 
 public enum CuttingTaskTarget { None, Header, Project, Projects, Refresh, Reports }
-public sealed record CuttingTaskProblem(string Message, CuttingTaskTarget Target, Guid? ProjectId = null);
+public sealed record CuttingTaskProblem(string Message, CuttingTaskTarget Target, Guid? ProjectId = null)
+{
+    public string? BeforeSendCaption { get; init; }
+}
 public sealed record CuttingTaskPreview(string Text, CuttingTaskProblem? Problem = null)
 {
     public bool IsReady => Problem is null && Text.Length > 0;
@@ -18,11 +21,13 @@ public static class WorkflowCuttingTask
     public static CuttingTaskPreview Prepare(WorkflowOrder order, IReadOnlyList<Employee> employees,
         IReadOnlyList<Customer> customers, IReadOnlyList<WorkflowMachine> machines)
     {
-        static CuttingTaskPreview Block(string message, CuttingTaskTarget target, Guid? id = null) => new("", new(message, target, id));
+        static CuttingTaskPreview Block(string message, CuttingTaskTarget target, Guid? id = null, string? beforeSendCaption = null) =>
+            new("", new(message, target, id) { BeforeSendCaption = beforeSendCaption });
         if (order.IsDeleted) return Block("Заявка находится в корзине.", CuttingTaskTarget.None);
         if (order.HasProjectRename)
             return Block("Завершите изменение параметров проекта.", CuttingTaskTarget.Project, order.Projects.First(p => p.Rename is not null).Id);
-        if (Line(order.Blcb).Length == 0) return Block("Укажите БЛЦБ для задания на резку.", CuttingTaskTarget.Header);
+        if (Line(order.Blcb).Length == 0)
+            return Block("Укажите БЛЦБ в реквизитах заявки.", CuttingTaskTarget.Header, beforeSendCaption: "Укажите БЛЦБ");
         var manager = Line(employees.SingleOrDefault(e => e.Id == order.ManagerId)?.Name);
         var customer = Line(customers.SingleOrDefault(c => c.Id == order.CustomerId)?.Name);
         if (manager.Length == 0 || customer.Length == 0)
@@ -38,7 +43,8 @@ public static class WorkflowCuttingTask
             if (current is null || variants[0].Variant > item.ReviewedThroughVariant)
                 return Block($"Позиция {item.Number}: выберите актуальный вариант проекта «{variants[0].Name}».", CuttingTaskTarget.Project, variants[0].Id);
             if (!saved.ContainsKey(current.Id))
-                return Block($"Проект «{current.Name}»: загрузите спецификацию и сохраните расчёт.", CuttingTaskTarget.Project, current.Id);
+                return Block($"Проект «{current.Name}»: загрузите спецификацию и сохраните расчёт.", CuttingTaskTarget.Project, current.Id,
+                    $"Нужен расчёт {current.ThicknessMm.ToString("0.############################", Culture)} мм");
         }
 
         var specifications = order.ActiveSpecifications.ToArray();

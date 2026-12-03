@@ -65,8 +65,16 @@ internal sealed partial class WorkflowOfficeStorageClient
         return _capabilities = capabilities;
     }
 
-    internal async Task<(string Folder, HashSet<string> SkippedReports, string[] UnavailableReports)> OpenCalculationFolderAsync(
-        Guid orderId, CuttingProject project, string? copiesRoot, CancellationToken token)
+    internal Task<(string Folder, HashSet<string> SkippedReports, string[] UnavailableReports)> OpenCalculationFolderAsync(
+        Guid orderId, CuttingProject project, string? copiesRoot, CancellationToken token) =>
+        OpenPartialCopyAsync(orderId, project, copiesRoot,
+            (route, cancellation) => ManifestAsync(route, cancellation, project.ImportProfile ?? ""),
+            path => !path.Contains('/') && WorkflowReportFiles.IsReport(path, project.ImportProfile), token);
+
+    private async Task<(string Folder, HashSet<string> SkippedReports, string[] UnavailableReports)> OpenPartialCopyAsync(
+        Guid orderId, CuttingProject project, string? copiesRoot, Func<string, CancellationToken, Task<ProjectManifest>> readManifest,
+        Predicate<string> includes, CancellationToken token, Action<string>? onConflict = null,
+        Action<string, bool>? onMissing = null)
     {
         var original = DefaultCopyFolder(project.Id);
         var route = ProjectRoute(orderId, project.Id);
@@ -77,14 +85,13 @@ internal sealed partial class WorkflowOfficeStorageClient
             RecoverInterruptedCleanup(original);
             var (folder, location, hasCopy) = ResolveCopyFolder(original, copiesRoot, project.NativePath);
             if (!hasCopy) CheckNewCopyFolder(folder, copiesRoot);
-            var manifest = await ManifestAsync(route, token, project.ImportProfile ?? "");
-            bool IsSpecification(string path) => !path.Contains('/') && WorkflowReportFiles.IsReport(path, project.ImportProfile);
-            var reports = manifest.Files.Where(file => IsSpecification(file.Path)).ToDictionary(file => file.Path, StringComparer.OrdinalIgnoreCase);
+            var manifest = await readManifest(route, token);
+            var files = manifest.Files.Where(file => includes(file.Path)).ToDictionary(file => file.Path, StringComparer.OrdinalIgnoreCase);
             var unavailable = manifest.UnavailableFiles ?? [];
             var skipped = new HashSet<string>(unavailable, StringComparer.OrdinalIgnoreCase);
             if (!hasCopy)
             {
-                await CreateCopyAsync(original, folder, route, new([], reports.Values.ToArray()), token);
+                await CreateCopyAsync(original, folder, route, new([], files.Values.ToArray()), token);
                 RecordCopyLocation(location, folder);
                 return (folder, skipped, unavailable);
             }
@@ -92,13 +99,17 @@ internal sealed partial class WorkflowOfficeStorageClient
             HideCopyMarkers(folder);
             var baseline = await ReadBaselineAsync(folder, token);
             string? staging = null;
-            foreach (var entry in reports.Values)
+            foreach (var entry in files.Values)
             {
                 var target = Child(folder, entry.Path);
                 var saved = baseline.GetValueOrDefault(entry.Path);
                 if (entry.Sha256 == saved && File.Exists(target)) continue;
                 var local = File.Exists(target) ? (await WorkflowOfficeProjectPaths.FingerprintAsync(target, token)).Hash : null;
-                if (local is not null && local != saved && local != entry.Sha256) continue;
+                if (local is not null && local != saved && local != entry.Sha256)
+                {
+                    onConflict?.Invoke(entry.Path);
+                    continue;
+                }
                 if (local != entry.Sha256)
                 {
                     staging ??= WorkflowOfficeProjectPaths.CreateStateFolder(folder);
@@ -107,7 +118,7 @@ internal sealed partial class WorkflowOfficeStorageClient
                     {
                         await DownloadFileAsync(route, entry, stage, token);
                         var latest = File.Exists(target) ? (await WorkflowOfficeProjectPaths.FingerprintAsync(target, token)).Hash : null;
-                        if (latest != local) throw new WorkflowValidationException($"Спецификация «{entry.Path}» меняется. Завершите сохранение и повторите расчёт.");
+                        if (latest != local) throw new WorkflowValidationException($"Файл «{entry.Path}» меняется. Завершите сохранение и повторите действие.");
                         if (local is null) File.Move(stage, target, overwrite: false);
                         else await ReplaceLocalFileAsync(stage, target, local);
                     }
@@ -116,11 +127,13 @@ internal sealed partial class WorkflowOfficeStorageClient
                 baseline[entry.Path] = entry.Sha256;
                 await SaveBaselineAsync(folder, baseline, token);
             }
-            foreach (var saved in baseline.Where(file => IsSpecification(file.Key) && !reports.ContainsKey(file.Key) && !skipped.Contains(file.Key)))
+            foreach (var saved in baseline.Where(file => includes(file.Key) && !files.ContainsKey(file.Key) && !skipped.Contains(file.Key)))
             {
                 var local = Child(folder, saved.Key);
-                if (File.Exists(local) && (await WorkflowOfficeProjectPaths.FingerprintAsync(local, token)).Hash == saved.Value)
-                    skipped.Add(saved.Key);
+                if (!File.Exists(local)) continue;
+                var unchanged = (await WorkflowOfficeProjectPaths.FingerprintAsync(local, token)).Hash == saved.Value;
+                if (unchanged) skipped.Add(saved.Key);
+                onMissing?.Invoke(saved.Key, unchanged);
             }
             return (folder, skipped, unavailable);
         }

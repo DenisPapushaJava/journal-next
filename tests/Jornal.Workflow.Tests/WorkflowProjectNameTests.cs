@@ -22,7 +22,7 @@ public sealed class WorkflowProjectNameTests
             foreach (var machine in WorkflowMachine.Defaults())
             {
                 var name = WorkflowProjectNames.Name(machine, 1.250m, at);
-                var units = machine.ImportProfile == "hans-pdf/v1" ? "mm" : "мм";
+                var units = machine.Name is "HansLaser" or "ГАР" ? "mm" : "мм";
                 var prefix = machine.ImportProfile is null ? "" : "1,25 " + units + " ";
                 Assert.Equal(prefix + "2026-11-01-123456--" + WorkflowProjectNames.Tag(machine), name);
                 var integer = WorkflowProjectNames.Name(machine, 2m, at);
@@ -70,9 +70,39 @@ public sealed class WorkflowProjectNameTests
         AssertPaths(original, machine, "2,5");
     }
 
+    [Theory]
+    [InlineData("мм")]
+    [InlineData("mm")]
+    public void AwjcRenameKeepsTheUnitsAndTimestampOfAnExistingProject(string units)
+    {
+        using var f = new MapSigningFixture("ГАР");
+        var name = $"4 {units} 2026-10-29-121314--AWJC";
+        var project = f.Project with { Name = name, NativePath = Path.Combine(f.Root, name, name + ".dig") };
+        var machine = WorkflowMachine.Defaults().Single(m => m.Name == "ГАР");
+        var plan = WorkflowProjects.ProposeRename(project, machine, 2.5m, f.Order.TechnologistId, DateTimeOffset.UtcNow);
+        Assert.Equal($"2,5 {units} 2026-10-29-121314--AWJC", plan.Name);
+        Assert.Equal(Path.Combine(f.Root, plan.Name, plan.Name + ".dig"), plan.NativePath);
+    }
+
+    [Fact]
+    public async Task ServerPreparationUsesLatinAwjcUnitsAndARepeatKeepsTheOriginalPath()
+    {
+        using var f = new ProjectFixture(); await f.InitializeAsync();
+        var book = await f.Store.ReadAsync(Token);
+        var order = Assert.Single(book.Orders);
+        var machine = book.Machines.Single(m => m.Name == "ГАР");
+        var id = Guid.NewGuid();
+        var at = new DateTimeOffset(2026, 11, 12, 13, 12, 2, TimeSpan.FromHours(3));
+        var project = await WorkflowProjectFiles.PrepareRemoteAsync(book.ProjectRoot!, order, "Заказчик", machine, 2.5m, null, id, at, Token);
+        Assert.Equal("2,5 mm 2026-11-12-131202--AWJC", project.Name);
+        AssertPaths(project, machine, "2,5");
+        var repeated = await WorkflowProjectFiles.PrepareRemoteAsync(book.ProjectRoot!, order, "Заказчик", machine, 2.5m, null, id, at.AddSeconds(1), Token);
+        Assert.Equal(project, repeated);
+    }
+
     private static void AssertPaths(CuttingProject project, WorkflowMachine machine, string thickness)
     {
-        Assert.StartsWith(thickness + (machine.ImportProfile == "hans-pdf/v1" ? " mm " : " мм "), project.Name);
+        Assert.StartsWith(thickness + (machine.Name is "HansLaser" or "ГАР" ? " mm " : " мм "), project.Name);
         Assert.Equal(project.Name, Path.GetFileName(Path.GetDirectoryName(project.NativePath)));
         Assert.Equal(project.Name + WorkflowProjectNames.Extension(machine), Path.GetFileName(project.NativePath));
         Assert.Equal(0, new FileInfo(project.NativePath!).Length);

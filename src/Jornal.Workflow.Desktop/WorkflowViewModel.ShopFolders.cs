@@ -5,7 +5,7 @@ namespace Jornal.Workflow.Desktop;
 
 public partial class WorkflowViewModel
 {
-    private sealed record ShopFolderTarget(WorkflowProjectRow Row, string Path);
+    private sealed record ShopFolderTarget(WorkflowProjectRow Row, string Path, string? OrderFolderPrefix);
     private sealed record ShopFolderContext(IWorkflowWorkspaceStore Source, string SourceId, Guid OrderId, ShopFolderTarget[] Targets);
     private ShopFolderContext? _shopFolderContext;
     private CancellationTokenSource? _shopFolderCheck;
@@ -35,26 +35,35 @@ public partial class WorkflowViewModel
     private void NotifyShopFolderPaths(bool forceCheck = false,
         Func<ShopProjectFiles, string, Guid, CancellationToken, Task<bool>>? reader = null)
     {
+        var targets = new List<ShopFolderTarget>();
         foreach (var row in Projects)
         {
             string? path = null;
             if (IsCurrentOrderActive && ShopRoot is { } root && CurrentOrder is { IsDeleted: false } order && row is { IsDeleted: false, IsLegacyCalculation: false })
             {
-                try { path = WorkflowShopFolderPaths.ForProject(root, order, row.Project.Id, _workspace.Employees, _workspace.Customers, _workspace.Machines).Path; }
+                var previous = row.Project.ShopHandoff?.ProjectInputs;
+                var folderOrder = previous is not null && (previous.CustomerId != order.CustomerId || previous.ManagerId != order.ManagerId)
+                    ? order with { CustomerId = previous.CustomerId, ManagerId = previous.ManagerId, Blcb = previous.Blcb }
+                    : order;
+                try
+                {
+                    var folder = WorkflowShopFolderPaths.ForProject(root, folderOrder, row.Project.Id, _workspace.Employees, _workspace.Customers, _workspace.Machines);
+                    path = folder.Path;
+                    targets.Add(new(row, path, row.Project.ShopHandoff is null ? folder.OrderFolderPrefix : null));
+                }
                 catch (Exception ex) when (ex is WorkflowValidationException or ArgumentException or NotSupportedException or PathTooLongException) { }
             }
             row.ApplyShopFolderPath(path);
         }
-        ScheduleShopFolderCheck(forceCheck, reader);
+        ScheduleShopFolderCheck(targets.ToArray(), forceCheck, reader);
     }
 
     internal Task RefreshShopFolderAvailabilityAsync(Func<ShopProjectFiles, string, Guid, CancellationToken, Task<bool>>? reader = null)
     { NotifyShopFolderPaths(forceCheck: true, reader); return _shopFolderCheckTask; }
 
-    private void ScheduleShopFolderCheck(bool force, Func<ShopProjectFiles, string, Guid, CancellationToken, Task<bool>>? reader)
+    private void ScheduleShopFolderCheck(ShopFolderTarget[] targets, bool force, Func<ShopProjectFiles, string, Guid, CancellationToken, Task<bool>>? reader)
     {
         if (_shopFolderChecksDetached) return;
-        var targets = Projects.Where(row => row.ShopFolderPath is not null).Select(row => new ShopFolderTarget(row, row.ShopFolderPath!)).ToArray();
         var context = CurrentOrder is { } order && targets.Length > 0 ? new ShopFolderContext(_store,
             _store.DatabaseId?.ToString("D") ?? Path.GetFullPath(_store.FilePath), order.Id, targets) : null;
         if (!force && SameShopFolderContext(_shopFolderContext, context)) return;
@@ -78,18 +87,25 @@ public partial class WorkflowViewModel
             await _shopFolderReadGate.WaitAsync(token); entered = true;
             var states = await Task.Run(async () =>
             {
-                var result = new List<ShopFolderAvailability>();
+                var result = new List<(ShopFolderAvailability Availability, string? Path)>();
                 foreach (var target in context.Targets)
                 {
                     token.ThrowIfCancellationRequested();
                     try
                     {
-                        result.Add(await reader(new(target.Row.Project, target.Path, [], null, null), context.SourceId, context.OrderId, token)
-                        ? ShopFolderAvailability.Available : ShopFolderAvailability.NotFound);
+                        var project = new ShopProjectFiles(target.Row.Project, target.Path, [], null, null);
+                        if (await reader(project, context.SourceId, context.OrderId, token))
+                            result.Add((ShopFolderAvailability.Available, null));
+                        else
+                        {
+                            var found = await WorkflowShopTransfer.FindPreviousOwnedDestinationAsync(project, context.SourceId,
+                                context.OrderId, target.OrderFolderPrefix, token);
+                            result.Add((found is not null ? ShopFolderAvailability.Available : ShopFolderAvailability.NotFound, found));
+                        }
                     }
                     catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                     catch (Exception ex) when (ex is not OutOfMemoryException)
-                    { result.Add(ShopFolderAvailability.Unavailable); }
+                    { result.Add((ShopFolderAvailability.Unavailable, null)); }
                 }
                 return result;
             }, token);
@@ -98,8 +114,9 @@ public partial class WorkflowViewModel
             for (var i = 0; i < context.Targets.Length; i++)
             {
                 if (token.IsCancellationRequested || !ReferenceEquals(_shopFolderContext, context)) break;
-                if (Projects.Contains(context.Targets[i].Row) && context.Targets[i].Row.ShopFolderPath == context.Targets[i].Path)
-                    context.Targets[i].Row.ApplyShopFolderAvailability(states[i]);
+                var target = context.Targets[i];
+                if (Projects.Contains(target.Row) && target.Row.PlannedShopFolderPath == target.Path)
+                    target.Row.ApplyShopFolderAvailability(states[i].Availability, states[i].Path);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
