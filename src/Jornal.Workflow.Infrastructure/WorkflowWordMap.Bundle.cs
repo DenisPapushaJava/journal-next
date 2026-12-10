@@ -322,7 +322,7 @@ internal static partial class WorkflowWordMap
 
 internal static class WorkflowMapBundlePdf
 {
-    internal const int ExportVersion = 2;
+    internal const int ExportVersion = 3;
 
     internal static int Save(PdfDocument document, string output)
     {
