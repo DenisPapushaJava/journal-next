@@ -8,6 +8,7 @@ public sealed record WordMapReference(string Order, string Program);
 public sealed record WordMapMatch(string[] CurrentProjects, string[] OtherProjects, bool AllowUnknownOrder = false)
 {
     public bool RequireGnfPairs { get; init; }
+    public bool CompactSourceDocTails { get; init; }
 }
 
 public interface IWorkflowWordMapEditor

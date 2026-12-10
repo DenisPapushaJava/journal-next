@@ -120,8 +120,11 @@ public static class WorkflowManagerMapBundle
         var output = Path.Combine(outputFolder, name);
         var receiptPath = Path.Combine(state, name);
         var sources = pairedCards is null ? candidates : candidates.Concat(pairedCards.Values).ToArray();
-        var inputs = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
-            sources.OrderBy(f => f.Name, StringComparer.Ordinal).Select(f => new { f.Name, f.Length, f.Sha256 }))));
+        var compactSourceTails = format == ShopMapBundle.Doc && pairedCards is null;
+        var ordered = sources.OrderBy(f => f.Name, StringComparer.Ordinal).Select(f => new { f.Name, f.Length, f.Sha256 });
+        var inputs = Convert.ToHexString(SHA256.HashData(compactSourceTails
+            ? JsonSerializer.SerializeToUtf8Bytes(new { DocLayout = 1, Sources = ordered })
+            : JsonSerializer.SerializeToUtf8Bytes(ordered)));
         if (CanReuse(await ReadOwnedAsync(output, receiptPath, token), inputs, format)) return output;
 
         Directory.CreateDirectory(state);
@@ -131,7 +134,7 @@ public static class WorkflowManagerMapBundle
         try
         {
             var match = plan.WordMatch ?? new WordMapMatch([Path.GetFileName(project.NativePath!)], []);
-            if (pairedCards is not null) match = match with { RequireGnfPairs = true };
+            match = match with { RequireGnfPairs = pairedCards is not null, CompactSourceDocTails = compactSourceTails };
             var built = await WorkflowShopTransfer.BuildMapBundleAsync(candidates, format, stage, word, token, match, pairedCards);
             var gatePath = Path.Combine(state, "merge.lock");
             ShopFileSystem.RequireOrdinaryPath(gatePath);
