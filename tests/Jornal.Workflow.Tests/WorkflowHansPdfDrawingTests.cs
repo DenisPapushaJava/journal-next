@@ -59,13 +59,13 @@ public sealed class WorkflowHansPdfDrawingTests
             var source = Path.Combine(folder.FullName, "source.doc");
             var export = Path.Combine(folder.FullName, "export.pdf");
             var bundle = Path.Combine(folder.FullName, "bundle.pdf");
-            WriteSource(source, part);
+            WriteSource(source, part, frameWidth: 100, frameHeight: 100);
             var wordDrawing = (part == "6." ? Drawing.Replace("0 Tc[(42)]", "-12 Tc[(6.)]", StringComparison.Ordinal)
                 .Replace("[(7)] TJ", "0 Tc[(7)] TJ", StringComparison.Ordinal) : Drawing).ReplaceLineEndings(lineEnd);
             WriteExport(export, wordDrawing);
             using (var input = PdfReader.Open(export, PdfDocumentOpenMode.Import))
             {
-                WorkflowHansPdfDrawing.Correct(input, source);
+                WorkflowHansPdfDrawing.Correct(input, source, (_, _, _) => null);
                 using var output = new PdfDocument();
                 output.AddPage(input.Pages[0]);
                 Assert.Equal(1, WorkflowMapBundlePdf.Save(output, bundle));
@@ -118,7 +118,69 @@ public sealed class WorkflowHansPdfDrawingTests
         finally { folder.Delete(recursive: true); }
     }
 
-    private static void WriteExport(string path, string content, string objectName = "/Meta1", bool reflect = false)
+    [Theory]
+    [InlineData("matched", 1, true)]
+    [InlineData("render failed", 1, false)]
+    [InlineData("inventory mismatch", 0, false)]
+    [InlineData("frame mismatch", 0, false)]
+    [InlineData("already legible", 0, false)]
+    public void ReplacesOnlyTheMatchedMirroredDrawingAndKeepsItsPlacement(string scenario, int expectedRenders, bool replaced)
+    {
+        var folder = Directory.CreateTempSubdirectory("next-hans-raster-");
+        try
+        {
+            var source = Path.Combine(folder.FullName, "source.doc");
+            var export = Path.Combine(folder.FullName, "export.pdf");
+            var bundle = Path.Combine(folder.FullName, "bundle.pdf");
+            var width = scenario == "inventory mismatch" ? "850.0 (Inventory ID : 999)" : "850.0 (Inventory ID : 2065)";
+            WriteSource(source, "Пластина (42)", width, scenario == "frame mismatch" ? 100 : 50, 100);
+            var vector = Drawing.Replace("[(850.0)]", @"[(850.0 \(Inventory ID : 2065\))]", StringComparison.Ordinal)
+                .Replace("[(42)]", "[<00010002>]", StringComparison.Ordinal);
+            if (scenario == "already legible") vector = vector.Replace("-1 0 0 1 50 90", "1 0 0 1 50 90", StringComparison.Ordinal);
+            WriteExport(export, vector, transform: "2 0 0 2 3 4 cm\n0 .25 -.5 0 120 0", continuation: true);
+
+            var renders = 0;
+            using (var input = PdfReader.Open(export, PdfDocumentOpenMode.Import))
+            using (var output = new PdfDocument())
+            {
+                WorkflowHansPdfDrawing.Correct(input, source, (emf, w, h) =>
+                {
+                    renders++;
+                    Assert.Equal(" EMF"u8.ToArray(), emf[40..44]);
+                    Assert.Equal((417, 833), (w, h));
+                    return scenario == "render failed" ? null : Compress(new byte[w * h * 3]);
+                });
+                Assert.Equal(expectedRenders, renders);
+                foreach (var page in input.Pages) output.AddPage(page);
+                Assert.Equal(2, WorkflowMapBundlePdf.Save(output, bundle));
+            }
+
+            using var original = PdfReader.Open(export, PdfDocumentOpenMode.Import);
+            using var saved = PdfReader.Open(bundle, PdfDocumentOpenMode.Import);
+            for (var i = 0; i < saved.PageCount; i++)
+                Assert.Equal(ContentReader.ReadContent(original.Pages[i]).ToString(), ContentReader.ReadContent(saved.Pages[i]).ToString());
+            var form = saved.Pages[0].Resources.Elements.GetDictionary("/XObject")!.Elements.GetDictionary("/Meta1")!;
+            var raster = form.Elements.GetDictionary("/Resources")?.Elements.GetDictionary("/XObject")?.Elements.GetDictionary("/OriginalDrawing");
+            Assert.Equal(replaced, raster is not null);
+            Assert.Equal(vector, ReadDrawing(original));
+            if (raster is null) Assert.Equal(vector, ReadDrawing(saved));
+            else
+            {
+                Assert.Equal((417, 833), (raster.Elements.GetInteger("/Width"), raster.Elements.GetInteger("/Height")));
+                Assert.Equal("/Image", raster.Elements.GetName("/Subtype"));
+                Assert.Equal("q\n100 0 0 100 0 0 cm\n/OriginalDrawing Do\nQ\n", ReadDrawing(saved));
+                using var compressed = new MemoryStream(raster.Stream!.Value);
+                using var zlib = new ZLibStream(compressed, CompressionMode.Decompress);
+                using var pixels = new MemoryStream();
+                zlib.CopyTo(pixels);
+                Assert.Equal(417 * 833 * 3, pixels.Length);
+            }
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    private static void WriteExport(string path, string content, string objectName = "/Meta1", bool reflect = false,
+        string? transform = null, bool continuation = false)
     {
         using var doc = new PdfDocument();
         doc.Options.CompressContentStreams = false;
@@ -147,8 +209,9 @@ public sealed class WorkflowHansPdfDrawingTests
         var objects = new PdfDictionary(doc);
         objects.Elements[objectName] = form.Reference!;
         page.Resources.Elements["/XObject"] = objects;
-        var placement = reflect ? "-1 0 0 1 100 0" : "1 0 0 1 0 0";
+        var placement = transform ?? (reflect ? "-1 0 0 1 100 0" : "1 0 0 1 0 0");
         page.Contents.ReplaceContent(ContentReader.ReadContent(Encoding.ASCII.GetBytes($"q\n{placement} cm\n{objectName} Do\nQ\n")));
+        if (continuation) doc.AddPage().Contents.ReplaceContent(ContentReader.ReadContent("10 10 m 20 20 l S"u8.ToArray()));
         doc.Save(path);
     }
 
@@ -167,17 +230,17 @@ public sealed class WorkflowHansPdfDrawingTests
         return text.ReadToEnd();
     }
 
-    private static void WriteSource(string path, string firstPart)
+    private static void WriteSource(string path, string firstPart, string width = "850.0", int frameWidth = 0, int frameHeight = 0)
     {
         using var metafile = new MemoryStream();
         using var data = new BinaryWriter(metafile);
         data.Write(1); data.Write(88);
-        data.Write(new byte[32]);
+        data.Write(new byte[24]); data.Write(frameWidth); data.Write(frameHeight);
         data.Write(" EMF"u8);
         data.Write(0x10000);
         data.Write(0); // Patched with the complete drawing length below.
         data.Write(new byte[36]);
-        WriteLabel(data, "850.0", 0, 255);
+        WriteLabel(data, width, 0, 255);
         WriteLabel(data, "1500.0", 900, 255);
         WriteLabel(data, firstPart, 0, 0);
         WriteLabel(data, "7", 900, 0);

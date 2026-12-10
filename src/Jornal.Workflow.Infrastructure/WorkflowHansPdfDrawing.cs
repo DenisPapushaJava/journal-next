@@ -14,9 +14,10 @@ internal static class WorkflowHansPdfDrawing
     private const string Number = @"-?(?:[0-9]{1,10}(?:\.[0-9]{0,12})?|\.[0-9]{1,12})";
     private const string Space = @"[ \t\r\n]+";
     private const string Dimension = @"[0-9]{2,5}\.[0-9]{1,2}";
+    private const string Inventory = @" \\\(Inventory ID : [0-9]{1,12}\\\)";
     private static readonly string Matrix = string.Join(Space, Enumerable.Repeat(Number, 6));
     private static readonly Regex DimensionPair = new(
-        $@"(?m)^BT{Space}(?<font>/F[0-9]+){Space}(?<size>{Number}){Space}Tf{Space}(?<horizontal>{Matrix}){Space}Tm{Space}1{Space}0{Space}0{Space}rg{Space}(?<hSpacing>{Number}){Space}Tc[ \t]*\[\((?<width>{Dimension})\)\][ \t]*TJ{Space}ET{Space}BT{Space}(?<vertical>{Matrix}){Space}Tm{Space}(?:(?<vSpacing>{Number}){Space}Tc[ \t]*)?\[\((?<height>{Dimension})\)\][ \t]*TJ{Space}(?<verticalEnd>ET)(?=\s)",
+        $@"(?m)^BT{Space}(?<font>/F[0-9]+){Space}(?<size>{Number}){Space}Tf{Space}(?<horizontal>{Matrix}){Space}Tm{Space}1{Space}0{Space}0{Space}rg{Space}(?<hSpacing>{Number}){Space}Tc[ \t]*\[\((?<width>{Dimension})(?<inventory>{Inventory})?\)\][ \t]*TJ{Space}ET{Space}BT{Space}(?<vertical>{Matrix}){Space}Tm{Space}(?:(?<vSpacing>{Number}){Space}Tc[ \t]*)?\[\((?<height>{Dimension})\)\][ \t]*TJ{Space}(?<verticalEnd>ET)(?=\s)",
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
     private static readonly Regex TextBlock = new(
         @"(?m)^BT\b[\s\S]*?\bET\b", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
@@ -26,11 +27,14 @@ internal static class WorkflowHansPdfDrawing
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
     // The import document is still in memory. Its pages will be copied to the output only after validation.
-    internal static void Correct(PdfDocument document, string sourceDoc)
+    internal static void Correct(PdfDocument document, string sourceDoc, Func<byte[], int, int, byte[]?>? render = null)
     {
-        IReadOnlyList<IReadOnlyList<WorkflowHansDrawingReference.Label>>? reference = null;
-        foreach (var form in FindDrawings(document))
+        if (render is null && OperatingSystem.IsWindows()) render = WorkflowHansPdfRaster.Render;
+        IReadOnlyList<WorkflowHansDrawingReference.Drawing>? reference = null;
+        var drawings = FindDrawings(document);
+        foreach (var (form, placement) in drawings)
         {
+            if (!placement.Axes.Positive) continue;
             try
             {
                 var content = ReadDrawing(form);
@@ -40,9 +44,22 @@ internal static class WorkflowHansPdfDrawing
                     !VerticalReflection(Coordinates(pair.Groups["vertical"])))
                     continue;
                 reference ??= ReadReference(sourceDoc);
-                foreach (var labels in reference)
+                var width = pair.Groups["width"].Value;
+                var inventory = pair.Groups["inventory"];
+                // The title text identifies the original drawing, including any inventory number.
+                if (inventory.Success)
+                    width += inventory.Value.Replace(@"\(", "(", StringComparison.Ordinal).Replace(@"\)", ")", StringComparison.Ordinal);
+                var horizontal = new WorkflowHansDrawingReference.Label(width, 0, 255);
+                var vertical = new WorkflowHansDrawingReference.Label(pair.Groups["height"].Value, 900, 255);
+                foreach (var drawing in reference)
                 {
-                    var corrected = CorrectDrawing(form, content, pair, labels);
+                    if (drawing.Labels[0] != horizontal || drawing.Labels[1] != vertical) continue;
+                    if (render is not null && reference.Count == 1 && drawings.Count == 1 && placement.Uses == 1 &&
+                        TextBlock.Match(content).Index == pair.Index &&
+                        WorkflowHansPdfRaster.TryReplace(document, form, drawing, placement.Axes.Width, placement.Axes.Height, render))
+                        break;
+                    if (inventory.Success) continue; // Only the native drawing path handles full inventory labels.
+                    var corrected = CorrectDrawing(form, content, pair, drawing.Labels);
                     if (corrected is null) continue;
                     WriteDrawing(form, corrected);
                     break;
@@ -55,15 +72,29 @@ internal static class WorkflowHansPdfDrawing
         }
     }
 
-    private static IReadOnlyList<IReadOnlyList<WorkflowHansDrawingReference.Label>> ReadReference(string path)
+    private static IReadOnlyList<WorkflowHansDrawingReference.Drawing> ReadReference(string path)
     {
         try { return WorkflowHansDrawingReference.Read(path); }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return []; }
     }
 
-    private static IEnumerable<PdfDictionary> FindDrawings(PdfDocument document)
+    private readonly record struct Axes(double A, double B, double C, double D)
     {
-        var placements = new Dictionary<PdfDictionary, bool>(ReferenceEqualityComparer.Instance);
+        internal bool Positive => double.IsFinite(A * D - B * C) && A * D - B * C > 0;
+        internal double Width => Math.Sqrt(A * A + B * B);
+        internal double Height => Math.Sqrt(C * C + D * D);
+        internal Axes Append(CSequence matrix)
+        {
+            if (matrix.Count != 6) return default;
+            var x = Operand(matrix[0]); var y = Operand(matrix[1]);
+            var z = Operand(matrix[2]); var t = Operand(matrix[3]);
+            return new(A * x + C * y, B * x + D * y, A * z + C * t, B * z + D * t);
+        }
+    }
+
+    private static Dictionary<PdfDictionary, (Axes Axes, int Uses)> FindDrawings(PdfDocument document)
+    {
+        var placements = new Dictionary<PdfDictionary, (Axes Axes, int Uses)>(ReferenceEqualityComparer.Instance);
         foreach (var page in document.Pages)
         {
             var objects = page.Elements.GetDictionary("/Resources")?.Elements.GetDictionary("/XObject");
@@ -74,36 +105,30 @@ internal static class WorkflowHansPdfDrawing
             {
                 // Skip forms whose page coordinates cannot be established.
                 foreach (var key in objects.Elements.Keys.Where(IsWordDrawing))
-                    if (objects.Elements.GetDictionary(key) is { } form) placements[form] = false;
+                    if (objects.Elements.GetDictionary(key) is { } form) placements[form] = (default, 1);
                 continue;
             }
-            var saved = new Stack<int>();
-            var orientation = 1;
+            var saved = new Stack<Axes>();
+            var axes = new Axes(1, 0, 0, 1);
             foreach (var operation in contents.OfType<COperator>())
             {
                 switch (operation.Name)
                 {
-                    case "q": saved.Push(orientation); break;
-                    case "Q": orientation = saved.TryPop(out var previous) ? previous : 0; break;
-                    case "cm": orientation *= Orientation(operation.Operands); break;
+                    case "q": saved.Push(axes); break;
+                    case "Q": axes = saved.TryPop(out var previous) ? previous : default; break;
+                    case "cm": axes = axes.Append(operation.Operands); break;
                     case "Do" when operation.Operands.Count == 1 && operation.Operands[0] is CName name &&
                         IsWordDrawing(name.Name) && objects.Elements.GetDictionary(name.Name) is { } form:
-                        placements[form] = orientation > 0 && placements.GetValueOrDefault(form, true);
+                        var known = placements.GetValueOrDefault(form);
+                        placements[form] = (known.Uses == 0 || known.Axes.Positive ? axes : default, known.Uses + 1);
                         break;
                 }
             }
         }
-        return placements.Where(item => item.Value).Select(item => item.Key);
+        return placements;
     }
 
     private static bool IsWordDrawing(string name) => name.StartsWith("/Meta", StringComparison.Ordinal);
-
-    private static int Orientation(CSequence matrix)
-    {
-        if (matrix.Count != 6) return 0;
-        var determinant = Operand(matrix[0]) * Operand(matrix[3]) - Operand(matrix[1]) * Operand(matrix[2]);
-        return double.IsFinite(determinant) ? Math.Sign(determinant) : 0;
-    }
 
     private static double Operand(CObject value) => value switch
     {
@@ -139,9 +164,6 @@ internal static class WorkflowHansPdfDrawing
     private static string? CorrectDrawing(PdfDictionary form, string content, Match pair,
         IReadOnlyList<WorkflowHansDrawingReference.Label> reference)
     {
-        if (reference[0] != new WorkflowHansDrawingReference.Label(pair.Groups["width"].Value, 0, 255) ||
-            reference[1] != new WorkflowHansDrawingReference.Label(pair.Groups["height"].Value, 900, 255))
-            return null;
         var horizontal = Coordinates(pair.Groups["horizontal"]);
         var vertical = Coordinates(pair.Groups["vertical"]);
 

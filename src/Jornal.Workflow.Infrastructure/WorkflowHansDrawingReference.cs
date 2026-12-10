@@ -8,15 +8,27 @@ internal static class WorkflowHansDrawingReference
 {
     private const int MaximumDrawingBytes = 8 * 1024 * 1024;
     internal sealed record Label(string Text, int Escapement, uint Color);
+    internal sealed record Drawing(byte[] Emf, IReadOnlyList<Label> Labels)
+    {
+        internal double AspectRatio
+        {
+            get
+            {
+                var width = (double)Int(Emf, 32) - Int(Emf, 24);
+                var height = (double)Int(Emf, 36) - Int(Emf, 28);
+                return width > 0 && height > 0 ? width / height : 0;
+            }
+        }
+    }
 
-    internal static IReadOnlyList<IReadOnlyList<Label>> Read(string docPath)
+    internal static IReadOnlyList<Drawing> Read(string docPath)
     {
         // HansLaser DOC stores the drawings as zlib-compressed OfficeArt EMF.
         // Only validate intact, recognisable drawing records in the temporary DOC copy.
         if (new FileInfo(docPath).Length > 24 * 1024 * 1024) return [];
         var bytes = File.ReadAllBytes(docPath);
         var header = new byte[52];
-        var drawings = new List<IReadOnlyList<Label>>();
+        var drawings = new List<Drawing>();
         var remaining = 2 * MaximumDrawingBytes;
         for (var offset = 0; offset + 2 < bytes.Length; offset++)
         {
@@ -35,7 +47,7 @@ internal static class WorkflowHansDrawingReference
                 header.CopyTo(drawing, 0);
                 expanded.ReadExactly(drawing.AsSpan(header.Length));
                 if (expanded.ReadByte() == -1 && ReadLabels(drawing) is { Count: >= 2 } labels)
-                    drawings.Add(labels);
+                    drawings.Add(new(drawing, labels));
             }
             catch (Exception exception) when (exception is InvalidDataException or EndOfStreamException)
             {
@@ -98,4 +110,7 @@ internal static class WorkflowHansDrawingReference
 
     private static uint UInt(ReadOnlySpan<byte> bytes, int index) =>
         BinaryPrimitives.ReadUInt32LittleEndian(bytes[index..]);
+
+    private static int Int(ReadOnlySpan<byte> bytes, int index) =>
+        BinaryPrimitives.ReadInt32LittleEndian(bytes[index..]);
 }

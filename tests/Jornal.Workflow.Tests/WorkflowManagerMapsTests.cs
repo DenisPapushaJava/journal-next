@@ -66,6 +66,7 @@ public sealed class WorkflowManagerMapsTests
             Assert.Equal(1, word.BundleCalls);
             Assert.Equal(0, word.Calls);
             Assert.Equal([Path.GetFileName(hans.NativePath!)], word.LastManagerMatch!.CurrentProjects);
+            Assert.True(word.LastManagerMatch.CompactSourceDocTails);
             Assert.Equal(["Лист-1.DOC", "Лист-2.DOC"], ShopFileSystem.CandidateNames(folder, [".doc"], hans: true));
             await File.WriteAllTextAsync(second, "updated second card", Token);
             await f.Model.MergeManagerMapsAsync(hansRow, Token);
@@ -285,6 +286,7 @@ public sealed class WorkflowManagerMapsTests
         Assert.DoesNotContain("gnf-", await File.ReadAllTextAsync(Path.Combine(folder, ordinaryName), Token));
         Assert.Equal(2, word.BundleCalls);
         Assert.Equal(["ordinary-2", "ordinary-10"], word.LastPairedSources);
+        Assert.False(word.LastManagerMatch!.CompactSourceDocTails);
         Assert.Contains("файлов 2", fixture.Model.ManagerMapsNotice);
         await fixture.Model.MergeManagerMapsAsync(Assert.Single(fixture.Model.Projects), Token);
         Assert.Equal(2, word.BundleCalls);
@@ -330,9 +332,10 @@ public sealed class WorkflowManagerMapsTests
     }
 
     [Theory]
-    [InlineData(ShopMapBundle.Pdf, 1)]
-    [InlineData(ShopMapBundle.Doc, 0)]
-    public async Task UpgradingThePdfExportRebuildsOnlyTheOwnedPdfBundle(ShopMapBundle format, int builds)
+    [InlineData(ShopMapBundle.Pdf, false)]
+    [InlineData(ShopMapBundle.Doc, false)]
+    [InlineData(ShopMapBundle.Doc, true)]
+    public async Task UpdatingAnOwnedBundleToTheCurrentFormatRebuildsItOnce(ShopMapBundle format, bool currentDocLayout)
     {
         using var fixture = new ProjectFixture();
         await fixture.InitializeAsync();
@@ -347,25 +350,27 @@ public sealed class WorkflowManagerMapsTests
             var (length, hash) = await ShopFileSystem.FingerprintAsync(Path.Combine(folder, name), Token);
             sourceInfo.Add((name, length, hash));
         }
-        var legacyKey = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
-            sourceInfo.Select(file => new { file.Name, file.Length, file.Sha256 }))));
+        var sourceFingerprint = sourceInfo.Select(file => new { file.Name, file.Length, file.Sha256 });
+        var legacyKey = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(sourceFingerprint)));
+        var docKey = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { DocLayout = 1, Sources = sourceFingerprint })));
         var extension = format == ShopMapBundle.Pdf ? ".pdf" : ".doc";
         var output = Path.Combine(folder, hans.Name + WorkflowManagerMapBundle.FileSuffix + extension);
         await File.WriteAllTextAsync(output, "Previous bundle", Token);
         var (_, previousHash) = await ShopFileSystem.FingerprintAsync(output, Token);
         var state = Directory.CreateDirectory(Path.Combine(folder, WorkflowManagerMapBundle.MarkerFolder));
         await File.WriteAllTextAsync(Path.Combine(state.FullName, Path.GetFileName(output)),
-            JsonSerializer.Serialize(new { Current = new { InputsHash = legacyKey, OutputHash = previousHash } }), Token);
+            JsonSerializer.Serialize(new { Current = new { InputsHash = currentDocLayout ? docKey : legacyKey, OutputHash = previousHash } }), Token);
 
         var word = new ShopWordEditor();
         Task<string?> Build() => WorkflowManagerMapBundle.CreateAsync(hans, machine, format, word, _ => Task.CompletedTask, Token);
         Assert.Equal(output, await Build());
         Assert.Equal(output, await Build());
-        Assert.Equal(builds, word.BundleCalls);
+        Assert.Equal(currentDocLayout ? 0 : 1, word.BundleCalls);
         var (_, outputHash) = await ShopFileSystem.FingerprintAsync(output, Token);
-        Assert.Equal(format == ShopMapBundle.Doc, outputHash == previousHash);
+        Assert.Equal(currentDocLayout, outputHash == previousHash);
         using var receipt = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(state.FullName, Path.GetFileName(output)), Token));
-        Assert.Equal(legacyKey, receipt.RootElement.GetProperty("Current").GetProperty("InputsHash").GetString());
+        Assert.Equal(format == ShopMapBundle.Doc ? docKey : legacyKey,
+            receipt.RootElement.GetProperty("Current").GetProperty("InputsHash").GetString());
     }
 
     [Fact]
