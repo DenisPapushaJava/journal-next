@@ -18,6 +18,87 @@ namespace Jornal.Workflow.Tests;
 public sealed partial class WorkflowOfficeStorageTests
 {
     [AvaloniaTheory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ChangedAcceptedSpecificationShowsRecalculationBeforeOfficeUpload(bool fromOrder, bool outsideFilter)
+    {
+        using var sample = new ProjectFixture();
+        await sample.InitializeAsync();
+        var token = TestContext.Current.CancellationToken;
+        var project = await sample.AddAsync();
+        await ProjectFixture.WriteAsync(project);
+        await sample.AcceptAsync();
+        var book = await sample.Store.ReadAsync(token);
+        var order = Assert.Single(book.Orders);
+        var office = new MemoryMdb { Book = book };
+        using var files = new WorkingFiles(office.Id);
+        var hideOrder = false;
+        files.ReadDatabase = request =>
+        {
+            var result = office.SendAsync(request, token).GetAwaiter().GetResult();
+            return hideOrder && request.Operation == WorkflowAccessOperation.Read
+                ? result with { Orders = [], PageIds = [], HasMore = false } : result;
+        };
+        var specification = Path.GetFileName(ProjectFixture.ReportPath(project));
+        files.Office[specification] = ProjectFixture.Html(project);
+        var copy = await files.Client.OpenWorkingCopyAsync(order.Id, project.Id, token);
+        await File.WriteAllTextAsync(Path.Combine(copy.Folder, specification), ProjectFixture.Html(project, 20000), token);
+        await File.WriteAllTextAsync(Path.Combine(copy.Folder, "Чертёж.pdf"), "Вспомогательный файл", token);
+        var prefs = new WorkflowPreferences
+        {
+            OfficeStorage = files.Client.Settings, UseOfficeStorage = true, AutomaticJournalRefresh = false,
+            EmployeeId = order.TechnologistId
+        };
+        var preferences = new WorkflowPreferencesStore(Path.Combine(files.DirectoryPath, "preferences.json"));
+        preferences.Save(prefs);
+        WorkflowViewModel CreateModel(WorkflowOfficeStorageClient client) => new(client.CreateStore(), new(new WorkflowAppUpdater()),
+            preferences: preferences, initialPreferences: prefs, remoteTransport: client);
+        if (outsideFilter)
+        {
+            var previous = CreateModel(files.Client);
+            try
+            {
+                await previous.ReloadCommand.ExecuteAsync(null);
+                previous.SelectedOrder = Assert.Single(previous.Orders);
+                previous.OpenOrderCommand.Execute(null);
+                Assert.NotNull(await previous.OpenOfficeProjectAsync(Assert.Single(previous.Projects), token));
+            }
+            finally { previous.Detach(); }
+            hideOrder = true;
+        }
+        var model = CreateModel(outsideFilter ? files.ReopenClient() : files.Client);
+        var window = new WorkflowWindow(preferences, prefs) { DataContext = model };
+        try
+        {
+            window.Show();
+            await WaitUntil(() => model.OfficePendingFilesNotice is not null && model.Orders.Count == (outsideFilter ? 0 : 1) && model.CanUse);
+            if (fromOrder)
+            {
+                model.SelectedOrder = Assert.Single(model.Orders);
+                model.OpenOrderCommand.Execute(null);
+            }
+            var reads = office.Requests.Count;
+            Click(window, fromOrder ? "WorkflowSendOrderFiles" : "WorkflowOfficePendingNotice");
+            await WaitUntil(() => window.OwnedWindows.OfType<WorkflowOfficePendingWindow>().Any());
+            var dialog = Assert.Single(window.OwnedWindows.OfType<WorkflowOfficePendingWindow>());
+            var item = Assert.Single(dialog.FindControl<StackPanel>("ProjectChecks")!.Children);
+            var expected = specification + " · Нужно пересчитать";
+            if (fromOrder)
+                Assert.Contains(expected, Assert.IsType<TextBlock>(Assert.IsType<CheckBox>(item).Content).Text);
+            else
+            {
+                var lines = Assert.IsType<StackPanel>(item).Children.OfType<TextBlock>().SelectMany(text => text.Text!.Split('\n'));
+                Assert.Contains(expected, lines);
+                Assert.Contains("Чертёж.pdf", lines);
+            }
+            Assert.Equal(reads, office.Requests.Count);
+            Assert.Empty(files.Uploads);
+        }
+        finally { WorkflowTestWindows.Close(window); }
+    }
+
+    [AvaloniaTheory]
     [InlineData("выбор", false)]
     [InlineData("конфликт", true)]
     [InlineData("обрыв", false)]
@@ -102,7 +183,7 @@ public sealed partial class WorkflowOfficeStorageTests
             var send = window.FindControl<Button>("WorkflowSendOrderFiles")!;
             Assert.Equal(remote, send.IsEffectivelyVisible);
             if (!remote) return;
-            if (scenario == "выбор") await WaitUntil(() => model.OfficePendingFilesNotice == "Неотправленные файлы · 4");
+            if (scenario == "выбор") await WaitUntil(() => model.OfficePendingFilesNotice == "Проекты с неотправленными файлами · 4");
 
             var initialCheck = heldPublication is not null ? model.RefreshOfficePendingFilesAsync(token) : null;
             Click(window, "WorkflowSendOrderFiles");
@@ -140,7 +221,7 @@ public sealed partial class WorkflowOfficeStorageTests
             {
                 Assert.Equal(3, checks.Children.Count);
                 Click(dialog, "KeepWorking");
-                await WaitUntil(() => model.OfficePendingFilesNotice == "Неотправленные файлы · 4");
+                await WaitUntil(() => model.OfficePendingFilesNotice == "Проекты с неотправленными файлами · 4");
                 Assert.Empty(files.Uploads);
                 return;
             }
@@ -224,7 +305,7 @@ public sealed partial class WorkflowOfficeStorageTests
             if (scenario == "выбор")
             {
                 Assert.False(sendSelected.IsEnabled);
-                Assert.Equal("Неотправленные файлы · 2", model.OfficePendingFilesNotice);
+                Assert.Equal("Проекты с неотправленными файлами · 2", model.OfficePendingFilesNotice);
             }
             if (scenario == "обрыв")
             {
@@ -326,7 +407,7 @@ public sealed partial class WorkflowOfficeStorageTests
                 Assert.Equal(0, archivedPages);
                 return;
             }
-            await WaitUntil(() => model.OfficePendingFilesNotice == "Неотправленные файлы · 2" && !model.IsBusy);
+            await WaitUntil(() => model.OfficePendingFilesNotice == "Проекты с неотправленными файлами · 2" && !model.IsBusy);
             Assert.Empty(model.Orders);
             Assert.True(window.FindControl<Button>("WorkflowOfficePendingNotice")!.IsEffectivelyVisible);
             if (scenario is "пропустить сверку" or "отменить выход" or "проверка из уведомления")
@@ -371,10 +452,19 @@ public sealed partial class WorkflowOfficeStorageTests
             }
             if (scenario == "отправить")
             {
+                using var busy = File.Open(Path.Combine(defaults.Folder, "Раскрой.nc"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
                 Click(window, "WorkflowOfficePendingNotice");
                 await WaitUntil(() => window.OwnedWindows.OfType<WorkflowOfficePendingWindow>().Any());
                 var fromHeader = Assert.Single(window.OwnedWindows.OfType<WorkflowOfficePendingWindow>());
                 Assert.False(fromHeader.FindControl<Button>("ExitWithoutSending")!.IsVisible);
+                var details = fromHeader.FindControl<StackPanel>("ProjectChecks")!.Children.OfType<StackPanel>().ToArray();
+                Assert.Equal(2, details.Length);
+                var named = details.Single(row => row.Children.OfType<TextBlock>().Any(text => text.Text == "Проект"));
+                Assert.Contains(named.Children.OfType<TextBlock>(), text => text.Text == "Раскрой.nc");
+                var legacy = details.Single(row => row.Children.OfType<TextBlock>().Any(text => text.Text == "Новая УП.nc"));
+                Assert.Contains(legacy.Children.OfType<TextBlock>(), text => text.Text?.Contains("Не удалось прочитать эти файлы", StringComparison.Ordinal) == true &&
+                    text.Text.EndsWith("Раскрой.nc", StringComparison.Ordinal));
+                Assert.Equal(0, archivedPages);
                 Click(fromHeader, "KeepWorking");
                 await WaitUntil(() => window.OwnedWindows.Count == 0);
             }
@@ -423,7 +513,7 @@ public sealed partial class WorkflowOfficeStorageTests
                 Assert.Equal("Исправлено в офисе", fixture.Office["Раскрой.nc"]);
                 Assert.Equal("Исправлено дома", await File.ReadAllTextAsync(Path.Combine(custom.Folder, "Раскрой.nc"), token));
                 Assert.Equal("Новая УП.nc", Assert.Single(fixture.Uploads));
-                Assert.Equal("Неотправленные файлы · 1", model.OfficePendingFilesNotice);
+                Assert.Equal("Проекты с неотправленными файлами · 1", model.OfficePendingFilesNotice);
                 Click(prompt, "ExitWithoutSending");
                 await WaitUntil(() => !window.IsVisible);
             }

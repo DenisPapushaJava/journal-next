@@ -27,7 +27,11 @@ public sealed class WorkflowLetterAttachmentsTests
         await fixture.AcceptAsync();
         var book = await fixture.Store.ReadAsync(Token);
         var saved = Assert.Single(book.Orders);
-        var order = saved with { Items = saved.Items.Select(i => i.CurrentProjectId == excluded.Id ? i with { IsIncluded = false } : i).ToArray() };
+        var order = saved with
+        {
+            CreatedAt = saved.CreatedAt.AddDays(1),
+            Items = saved.Items.Select(i => i.CurrentProjectId == excluded.Id ? i with { IsIncluded = false } : i).ToArray()
+        };
         var working = ProjectFixture.ReportPath(current);
         var expected = await File.ReadAllBytesAsync(working, Token);
         await ProjectFixture.WriteAsync(current, 99999);
@@ -37,12 +41,13 @@ public sealed class WorkflowLetterAttachmentsTests
         ShopSigningTestData.WriteBlockMap(excluded, Path.Combine(folder, "Карта другого проекта.pdf"));
         using (var scan = new PdfDocument()) { scan.AddPage(); scan.Save(Path.Combine(folder, "Скан.pdf")); }
 
-        var package = await WorkflowLetterAttachments.BuildAsync(order, book.Machines, [], false, _ => Task.CompletedTask, Token);
+        var package = await WorkflowLetterAttachments.BuildAsync(order, book.Machines, [], false, _ => Task.CompletedTask, Token, customer: "Вектор/Сервис");
         Assert.Null(package.Warning);
-        Assert.Equal(Path.Combine(Path.GetDirectoryName(folder)!, WorkflowLetterAttachments.FolderName), package.Path);
+        Assert.Equal(Path.Combine(Path.GetDirectoryName(folder)!, WorkflowLetterAttachments.FolderName,
+            $"Вектор_Сервис ({saved.ReferenceNumber[..10]}) Спецификации и раскрои"), package.Path);
         Assert.Equal(expected, await File.ReadAllBytesAsync(Path.Combine(package.Path, Path.GetFileName(working)), Token));
         Assert.Equal(await File.ReadAllBytesAsync(map, Token), await File.ReadAllBytesAsync(Path.Combine(package.Path, "Карта.pdf"), Token));
-        Assert.Equal(3, Directory.GetFiles(package.Path).Length); // Two attachments and the hidden receipt.
+        Assert.Equal(2, Directory.GetFiles(package.Path).Length);
         Assert.Null((await fixture.Store.ReadAsync(Token)).Orders.Single().ShopHandoff);
         Assert.False(WorkflowLetterAttachments.SameSources(order, saved));
     }
@@ -76,8 +81,10 @@ public sealed class WorkflowLetterAttachmentsTests
         Assert.Empty(Directory.GetFiles(package.Path, "*.zip"));
     }
 
-    [Fact]
-    public async Task ReusesVerifiedContentsWhenUpdatingTheNameOfAnExistingZip()
+    [Theory]
+    [InlineData("Вложения для письма.zip")]
+    [InlineData("Спецификации и раскрои.zip")]
+    public async Task RenamesAnExistingZipAndKeepsItsContents(string oldName)
     {
         using var fixture = new ProjectFixture();
         await fixture.InitializeAsync();
@@ -86,26 +93,148 @@ public sealed class WorkflowLetterAttachmentsTests
         await fixture.AcceptAsync();
         var book = await fixture.Store.ReadAsync(Token);
         var order = Assert.Single(book.Orders);
-        Task<WorkflowLetterAttachments.Package> Build() =>
-            WorkflowLetterAttachments.BuildAsync(order, book.Machines, [], true, _ => Task.CompletedTask, Token);
-        var initial = await Build();
+        Task<WorkflowLetterAttachments.Package> Build(string customer, Func<CancellationToken, Task>? validate = null) =>
+            WorkflowLetterAttachments.BuildAsync(order, book.Machines, [], true, validate ?? (_ => Task.CompletedTask), Token, customer: customer);
+        var initial = await Build("Вектор");
         var expected = await File.ReadAllBytesAsync(initial.Path, Token);
         var folder = Path.GetDirectoryName(initial.Path)!;
-        const string oldName = "Вложения для письма.zip";
         var oldArchive = Path.Combine(folder, oldName);
         File.Move(initial.Path, oldArchive);
         var marker = Path.Combine(folder, ".workflow-attachments.json");
         var receipt = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(marker, Token))!;
-        receipt["Archive"]!["RelativePath"] = oldName;
+        var archiveReceipt = receipt["Archive"]!.AsObject();
+        archiveReceipt["RelativePath"] = oldName;
+        archiveReceipt.Remove("LastWriteUtc");
+        archiveReceipt["Sha256"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(expected));
         File.Delete(marker);
         await File.WriteAllTextAsync(marker, receipt.ToJsonString(), Token);
         File.Delete(Assert.Single(order.Specifications).Current.Report!.ArchivePath);
         await ProjectFixture.WriteAsync(project, 40000);
 
-        var updated = await Build();
-        Assert.Equal(Path.Combine(folder, "Спецификации и раскрои.zip"), updated.Path);
+        var updated = await Build("Вектор");
+        Assert.Equal(initial.Path, updated.Path);
         Assert.Equal(expected, await File.ReadAllBytesAsync(updated.Path, Token));
         Assert.False(File.Exists(oldArchive));
+        var state = Path.Combine(Path.GetDirectoryName(folder)!, ".workflow-letter");
+        var previous = Directory.CreateDirectory(Path.Combine(state, "previous")).FullName;
+        Directory.CreateDirectory(Path.Combine(state, "rename-previous"));
+        await File.WriteAllTextAsync(Path.Combine(previous, "Примечание.txt"), "Сохранить", Token);
+        await Assert.ThrowsAsync<WorkflowConflictException>(() => Build("Вектор Сервис", _ => throw new WorkflowConflictException()));
+        Assert.Equal(expected, await File.ReadAllBytesAsync(updated.Path, Token));
+        var renamed = await Build("Вектор Сервис");
+        Assert.Equal(Path.Combine(folder, $"Вектор Сервис ({order.ReferenceNumber[..10]}) Спецификации и раскрои.zip"), renamed.Path);
+        Assert.Equal(expected, await File.ReadAllBytesAsync(renamed.Path, Token));
+        Assert.False(File.Exists(updated.Path));
+        var kept = Assert.Single(Directory.GetFiles(state, "Примечание.txt", SearchOption.AllDirectories));
+        Assert.Equal("Сохранить", await File.ReadAllTextAsync(kept, Token));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task RebuildsAManuallyChangedZipFromTheAcceptedSpecification(bool changeLength, bool legacyReceipt)
+    {
+        using var fixture = new ProjectFixture();
+        await fixture.InitializeAsync();
+        var project = await fixture.AddAsync();
+        await ProjectFixture.WriteAsync(project);
+        await fixture.AcceptAsync();
+        var book = await fixture.Store.ReadAsync(Token);
+        var order = Assert.Single(book.Orders);
+        var report = Assert.Single(order.Specifications).Current.Report!;
+        Task<WorkflowLetterAttachments.Package> Build() =>
+            WorkflowLetterAttachments.BuildAsync(order, book.Machines, [], true, _ => Task.CompletedTask, Token);
+        var original = await Build();
+        if (legacyReceipt)
+        {
+            var marker = Path.Combine(Path.GetDirectoryName(original.Path)!, ".workflow-attachments.json");
+            var receipt = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(marker, Token))!;
+            var archiveReceipt = receipt["Archive"]!.AsObject();
+            Assert.True(archiveReceipt.Remove("LastWriteUtc"));
+            var bytes = await File.ReadAllBytesAsync(original.Path, Token);
+            archiveReceipt["Sha256"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+            await File.WriteAllTextAsync(marker, receipt.ToJsonString(), Token);
+        }
+        var stamp = File.GetLastWriteTimeUtc(original.Path);
+        var length = changeLength ? 1 : (int)new FileInfo(original.Path).Length;
+        await File.WriteAllBytesAsync(original.Path, new byte[length], Token);
+        File.SetLastWriteTimeUtc(original.Path, changeLength ? stamp : stamp.AddMinutes(1));
+
+        var rebuilt = await Build();
+        Assert.Equal(original.Path, rebuilt.Path);
+        using var archive = ZipFile.OpenRead(rebuilt.Path);
+        var entry = Assert.Single(archive.Entries);
+        Assert.Equal(report.FileName, entry.FullName);
+        await using var specification = entry.Open();
+        Assert.Equal(report.Sha256, Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(specification, Token)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RecoversZipWhenAnInterruptedRenameHasAlreadyMovedItToStaging(bool moved)
+    {
+        using var fixture = new ProjectFixture();
+        await fixture.InitializeAsync();
+        var project = await fixture.AddAsync();
+        await ProjectFixture.WriteAsync(project);
+        await fixture.AcceptAsync();
+        var book = await fixture.Store.ReadAsync(Token);
+        var order = Assert.Single(book.Orders);
+        Task<WorkflowLetterAttachments.Package> Build(string customer) =>
+            WorkflowLetterAttachments.BuildAsync(order, book.Machines, [], true, _ => Task.CompletedTask, Token, customer: customer);
+        var original = await Build("Вектор");
+        var originalBytes = await File.ReadAllBytesAsync(original.Path, Token);
+        var container = Path.GetDirectoryName(original.Path)!;
+        var state = Path.Combine(Path.GetDirectoryName(container)!, ".workflow-letter");
+        var previous = Path.Combine(state, "previous");
+        var staged = Directory.CreateDirectory(Path.Combine(state, "rename")).FullName;
+        const string marker = ".workflow-attachments.json";
+        var receipt = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(container, marker), Token))!;
+        var newName = $"Сервис ({order.ReferenceNumber[..10]}) Спецификации и раскрои.zip";
+        receipt["Archive"]!["RelativePath"] = newName;
+        await File.WriteAllTextAsync(Path.Combine(staged, marker), receipt.ToJsonString(), Token);
+        Directory.Move(container, previous);
+        if (moved) File.Move(Path.Combine(previous, Path.GetFileName(original.Path)), Path.Combine(staged, newName));
+        File.Delete(Assert.Single(order.Specifications).Current.Report!.ArchivePath);
+        await ProjectFixture.WriteAsync(project, 40000);
+
+        var recovered = await Build("Сервис");
+        Assert.Equal(Path.Combine(container, newName), recovered.Path);
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(recovered.Path, Token));
+        Assert.False(Directory.Exists(staged));
+    }
+
+    [Fact]
+    public async Task MigratesTheOldFlatFolderUsingItsVerifiedFiles()
+    {
+        using var fixture = new ProjectFixture();
+        await fixture.InitializeAsync();
+        var project = await fixture.AddAsync();
+        await ProjectFixture.WriteAsync(project);
+        await fixture.AcceptAsync();
+        var book = await fixture.Store.ReadAsync(Token);
+        var order = Assert.Single(book.Orders);
+        var report = Assert.Single(order.Specifications).Current.Report!;
+        Task<WorkflowLetterAttachments.Package> Build() =>
+            WorkflowLetterAttachments.BuildAsync(order, book.Machines, [], false, _ => Task.CompletedTask, Token, customer: "Вектор");
+        var initial = await Build();
+        var folder = Path.GetDirectoryName(initial.Path)!;
+        var oldFile = Path.Combine(folder, report.FileName);
+        File.Move(Path.Combine(initial.Path, report.FileName), oldFile);
+        Directory.Delete(initial.Path);
+        var marker = Path.Combine(folder, ".workflow-attachments.json");
+        var receipt = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(marker, Token))!.AsObject();
+        Assert.True(receipt.Remove("Folder"));
+        await File.WriteAllTextAsync(marker, receipt.ToJsonString(), Token);
+        File.Delete(report.ArchivePath);
+        await ProjectFixture.WriteAsync(project, 40000);
+
+        var restored = await Build();
+        Assert.Equal(initial.Path, restored.Path);
+        Assert.Equal(ProjectFixture.Html(project), await File.ReadAllTextAsync(Path.Combine(restored.Path, report.FileName), Token));
+        Assert.False(File.Exists(oldFile));
     }
 
     [Fact]
@@ -206,15 +335,19 @@ public sealed class WorkflowLetterAttachmentsTests
         Task<WorkflowLetterAttachments.Package> Build(bool archive) =>
             WorkflowLetterAttachments.BuildAsync(order, book.Machines, [], archive, _ => Task.CompletedTask, Token);
         var folder = (await Build(false)).Path;
-        var state = Path.Combine(Path.GetDirectoryName(folder)!, ".workflow-letter");
+        var container = Path.GetDirectoryName(folder)!;
+        var state = Path.Combine(Path.GetDirectoryName(container)!, ".workflow-letter");
         var previous = Path.Combine(state, "previous");
-        if (publishedFolderMissing) Directory.Move(folder, previous);
+        if (publishedFolderMissing)
+        {
+            Directory.Move(container, previous);
+            File.Delete(Path.Combine(previous, Path.GetFileName(folder), report.FileName));
+        }
         else
         {
             Directory.CreateDirectory(previous);
-            File.Copy(Path.Combine(folder, ".workflow-attachments.json"), Path.Combine(previous, ".workflow-attachments.json"));
+            File.Copy(Path.Combine(container, ".workflow-attachments.json"), Path.Combine(previous, ".workflow-attachments.json"));
         }
-        File.Delete(Path.Combine(previous, report.FileName));
         const string extraFile = "Примечание.txt";
         await File.WriteAllTextAsync(Path.Combine(previous, extraFile), "Сохранить", Token);
         if (!publishedFolderMissing && !zip)
@@ -274,7 +407,11 @@ public sealed class WorkflowLetterAttachmentsTests
             Assert.True(button.IsEnabled);
             button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Until(() => window.Revealed is not null);
-            Assert.Equal(zip ? Path.Combine(directory, "Спецификации и раскрои.zip") : directory, window.Revealed);
+            var book = await fixture.Store.ReadAsync(Token);
+            var order = Assert.Single(book.Orders);
+            var customer = book.Customers.Single(c => c.Id == order.CustomerId).Name;
+            var title = $"{customer} ({order.ReferenceNumber[..10]}) Спецификации и раскрои";
+            Assert.Equal(Path.Combine(directory, zip ? title + ".zip" : title), window.Revealed);
         }
         finally { WorkflowTestWindows.Close(window); }
     }

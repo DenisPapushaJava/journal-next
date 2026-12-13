@@ -16,12 +16,12 @@ internal sealed partial class WorkflowOfficeStorageClient
     private string CalculationDraftsFolder => Path.Combine(CalculationDraftsRoot, settings.DatabaseId.ToString("N"));
     private string CalculationDraftRoot(Guid order) => Path.Combine(CalculationDraftsFolder, order.ToString("N"));
 
-    internal Guid[] PendingCalculationOrders(CancellationToken token, bool refresh = false)
+    internal Guid[] PendingCalculationOrders(CancellationToken token)
     {
         lock (_pendingCalculationGate)
         {
             var now = Environment.TickCount64;
-            if (refresh || _pendingCalculationOrders is null || now >= _nextCalculationOrderScan)
+            if (_pendingCalculationOrders is null || now >= _nextCalculationOrderScan)
             {
                 _pendingCalculationOrders = ScanPendingCalculationOrders(token).ToHashSet();
                 // Another instance can use the same profile.
@@ -78,7 +78,11 @@ internal sealed partial class WorkflowOfficeStorageClient
         WorkflowOfficeProjectPaths.RequireOrdinaryCopyPath(path);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         WorkflowServiceFiles.TryHide(CalculationDraftsRoot);
-        var lease = File.Open(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        FileStream lease;
+        try { lease = File.Open(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+        catch (IOException ex) when (ex.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021) ||
+            OperatingSystem.IsLinux() && ex.HResult == 11)
+        { throw new WorkflowOfficeCalculationDraftBusyException(ex); }
         WorkflowServiceFiles.TryHide(path);
         return lease;
     }
@@ -197,3 +201,4 @@ internal sealed partial class WorkflowOfficeStorageClient
 }
 
 internal sealed class WorkflowOfficeCalculationDraftConflictException(string message) : Exception(message);
+internal sealed class WorkflowOfficeCalculationDraftBusyException(IOException cause) : IOException(cause.Message, cause);

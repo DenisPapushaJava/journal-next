@@ -12,6 +12,8 @@ internal sealed partial class WorkflowOfficeStorageClient
         var specifications = order.Specifications.ToArray();
         var excludedCards = new Dictionary<Guid, IReadOnlySet<string>>();
         var drives = downloadCopies ? Array.Empty<DriveInfo>() : DriveInfo.GetDrives();
+        string? localOrderFolder = null;
+        var sharedOrderFolder = true;
         string? warning = null;
         foreach (var spec in order.ActiveSpecifications)
         {
@@ -37,6 +39,14 @@ internal sealed partial class WorkflowOfficeStorageClient
             if (folder is null)
                 throw new WorkflowValidationException($"Папка проекта «{project.Name}» ещё не скачана. Нажмите «Открыть вложения», чтобы скачать её.");
             projects[index] = project with { NativePath = Child(folder, nativeName) };
+            if (sharedOrderFolder)
+            {
+                // Flat copies only have a project ID under a shared index directory.
+                var parent = string.Equals(Path.GetFileName(folder), project.Id.ToString("N"), StringComparison.OrdinalIgnoreCase)
+                    ? null : Path.GetDirectoryName(folder);
+                sharedOrderFolder = parent is not null && (localOrderFolder is null || PathsEqual(localOrderFolder, parent));
+                localOrderFolder = sharedOrderFolder ? parent : null;
+            }
             if (report is null) continue;
             var specIndex = Array.FindIndex(specifications, s => s.Id == spec.Id);
             specifications[specIndex] = spec with
@@ -46,12 +56,15 @@ internal sealed partial class WorkflowOfficeStorageClient
         }
 
         // Keep generated files outside the project's working copy and its sync manifest.
-        var root = Path.Combine(profileDirectory, ".office-letters");
-        var output = Path.Combine(root, settings.DatabaseId.ToString("N"), order.Id.ToString("N"));
-        WorkflowOfficeProjectPaths.RequireOrdinaryCopyPath(output);
-        Directory.CreateDirectory(output);
-        WorkflowServiceFiles.TryHide(root);
-        return (order with { Projects = projects, Specifications = specifications }, output, warning, excludedCards);
+        if (localOrderFolder is null)
+        {
+            var root = Path.Combine(profileDirectory, ".office-letters");
+            localOrderFolder = Path.Combine(root, settings.DatabaseId.ToString("N"), order.Id.ToString("N"));
+            WorkflowOfficeProjectPaths.RequireOrdinaryCopyPath(localOrderFolder);
+            Directory.CreateDirectory(localOrderFolder);
+            WorkflowServiceFiles.TryHide(root);
+        }
+        return (order with { Projects = projects, Specifications = specifications }, localOrderFolder, warning, excludedCards);
     }
 
     private async Task<(string Folder, string? Warning, HashSet<string>? ExcludedCards)> DownloadLetterSourcesAsync(WorkflowOrder order, CuttingProject project,

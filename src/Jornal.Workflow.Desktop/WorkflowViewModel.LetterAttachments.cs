@@ -54,13 +54,16 @@ public partial class WorkflowViewModel
         IReadOnlyList<WorkflowMachine> machines, IReadOnlyList<(Guid ProjectId, string Path)> maps, bool zip, string? inputWarning, string? localOrderFolder,
         IReadOnlyDictionary<Guid, IReadOnlySet<string>>? excludedCards, CancellationToken token)
     {
+        var customer = CustomerName(order.CustomerId);
         var package = await Task.Run(() => WorkflowLetterAttachments.BuildAsync(inputOrder, machines, maps, zip, async cancellation =>
         {
             var latest = await source.ReadOrderAsync(order.Id, cancellation);
             if (latest.Orders.SingleOrDefault(o => o.Id == order.Id) is not { } current ||
+                current.CustomerId != order.CustomerId ||
+                latest.Customers.Any(c => c.Id == current.CustomerId && c.Name != customer) ||
                 !WorkflowLetterAttachments.SameSources(order, current, compareOrderFolder: localOrderFolder is null))
-                throw new WorkflowValidationException("Расчёт изменился. Обновите заявку и откройте вложения повторно.");
-        }, token, localOrderFolder, excludedCards), token);
+                throw new WorkflowValidationException("Данные заявки изменились. Обновите её и откройте вложения повторно.");
+        }, token, localOrderFolder, excludedCards, customer), token);
         token.ThrowIfCancellationRequested();
         SetLetterAttachmentsNotice(source, order, package.Warning ?? inputWarning);
         return package.Path;

@@ -117,10 +117,10 @@ public sealed class WorkflowProjectRow(CuttingProject project, int itemNumber, s
     public string State => IsDeleted ? "В корзине · файлы сохранены" : Project.Rename is not null ? "Изменение не завершено · откройте параметры" :
         !Included ? "Исключён из состава заявки" : HasLocalChanges ? "Изменения не сохранены" : Saved is null ? "Нет спецификации" : IsCurrent ? "Рассчитан" : "Другой вариант · вне итога";
     public string Total => Saved is null ? "—" : SpecificationDraft.Money(Saved.Calculation.TotalCost) + " ₽";
-    public string ChamferMark => Saved is null ? "—" : Saved.Parameters.HasChamfer ? "✓" : "";
+    public string ChamferMark => Saved?.Parameters.HasChamfer == true ? "✓" : "";
     public bool CanChangePlannedBending => HasProjectActions && !IsDeleted && Saved is null && Project.Rename is null && Project.NativePath is not null;
     public string PlannedBendingAction => Project.HasPlannedBending ? "Снять отметку гибки" : "Отметить гибку";
-    public string BendingMark => (Saved?.Parameters.HasBending ?? Project.HasPlannedBending) ? "✓" : Saved is null ? "—" : "";
+    public string BendingMark => (Saved?.Parameters.HasBending ?? Project.HasPlannedBending) ? "✓" : "";
     public string ChamferHint => Saved is null ? "Фаска: спецификация ещё не загружена" : Saved.Parameters.HasChamfer ? "Фаска отмечена" : "Фаска не отмечена";
     public string BendingHint => Saved is null
         ? Project.HasPlannedBending ? "Гибка отмечена до расчёта" : "Гибка: спецификация ещё не загружена"

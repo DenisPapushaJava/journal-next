@@ -8,11 +8,6 @@ public partial class WorkflowWindow
 {
     private bool _pickingCalculationPackage;
 
-    private async void OnExportCalculationDrafts(object? sender, RoutedEventArgs e)
-    {
-        if (Model is { CanUse: true } model) await model.ExportCalculationDraftsAsync(_lifetime.Token);
-    }
-
     private async void OnImportCalculationPackage(object? sender, RoutedEventArgs e)
     {
         if (_pickingCalculationPackage || OwnedWindows.Count > 0 || !StorageProvider.CanOpen ||

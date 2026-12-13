@@ -82,7 +82,7 @@
           <Panel Grid.Column="1">
             <Button x:Name="WorkflowOfficePendingNotice" Classes="progress-link" VerticalAlignment="Center" HorizontalAlignment="Left"
                     IsEnabled="{Binding CanUse}" IsVisible="{Binding HasOfficePendingFilesNotice}"
-                    Click="OnOfficePendingFiles" ToolTip.Tip="Проверить и отправить файлы в офис"
+                    Click="OnOfficePendingFiles" ToolTip.Tip="Посмотреть изменённые файлы и отправить их в офис"
                     AutomationProperties.Name="{Binding OfficePendingFilesNotice}">
               <TextBlock Text="{Binding OfficePendingFilesNotice}" TextTrimming="CharacterEllipsis" />
             </Button>
@@ -122,11 +122,9 @@
                           IsVisible="{Binding HasOfflineOfficeFolders}" IsEnabled="{Binding CanUse}" Click="OnOfflineOfficeFolders" />
       </Grid>
       <Grid IsVisible="{Binding ShowCalculationExchangeStatus}" ColumnDefinitions="Auto,*" Margin="20,6,20,0">
-        <Panel IsVisible="{Binding ShowCalculationExchange}">
-          <Button Classes="progress-link" Content="Выгрузить черновики" Click="OnExportCalculationDrafts" IsVisible="{Binding IsRemoteStorage}" IsEnabled="{Binding CanUse}" />
-          <Button Classes="progress-link" Content="Принять расчёт…" Click="OnImportCalculationPackage" IsVisible="{Binding !IsRemoteStorage}" IsEnabled="{Binding CanUse}" />
-        </Panel>
-        <TextBlock Grid.Column="1" Margin="8,0,0,0" Classes="muted" Text="{Binding CalculationExchangeStatus}" TextWrapping="Wrap"
+        <Button Margin="0,0,8,0" Classes="progress-link" Content="Принять расчёт…" Click="OnImportCalculationPackage"
+                IsVisible="{Binding ShowCalculationExchange}" IsEnabled="{Binding CanUse}" />
+        <TextBlock Grid.Column="1" Classes="muted" Text="{Binding CalculationExchangeStatus}" TextWrapping="Wrap"
                    VerticalAlignment="Center" FontSize="12" AutomationProperties.LiveSetting="Polite" />
       </Grid>
       <Button Classes="progress-link" Margin="20,6,20,0" Content="{Binding OfficeCreationNotice}"

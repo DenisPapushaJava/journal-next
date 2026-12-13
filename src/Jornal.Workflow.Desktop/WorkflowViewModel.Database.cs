@@ -44,8 +44,12 @@ public partial class WorkflowViewModel
         WorkflowOfficeWorkingCopy? copy = null;
         var copiesRoot = OfficeCopiesRoot;
         var project = row.Project;
-        await RunAsync(async () => copy = await Task.Run(() => server.OpenWorkingCopyAsync(order.Id, project.Id, token, copiesRoot,
-            project.NativePath, allowOffline: true), token),
+        await RunAsync(async () => copy = await Task.Run(async () =>
+        {
+            var opened = await server.OpenWorkingCopyAsync(order.Id, project.Id, token, copiesRoot, project.NativePath, allowOffline: true);
+            server.RememberCopyReport(order, project.Id);
+            return opened;
+        }, token),
             "Не удалось обновить локальную папку проекта.");
         if (!ReferenceEquals(server, _connection.RemoteClient) || CurrentOrder?.Id != order.Id || !Projects.Contains(row)) return null;
         if (copy is not null) _openedOfficeCopies.Add(project.Id);
@@ -144,8 +148,12 @@ public partial class WorkflowViewModel
                 var current = await server.ReadActiveOrderForWorkingFilesAsync(order.Id, token);
                 var project = current.ActiveProjects.SingleOrDefault(candidate => candidate.Id == row.Project.Id)
                     ?? throw new WorkflowValidationException("Проект недоступен в активных заявках. Обновите журнал и проверьте корзину.");
-                result = await Task.Run(() => server.PublishCopyAsync(order.Id, project.Id, token, root, project.NativePath,
-                    WorkflowOfficeProjectPaths.AcceptedReportName(current, project.Id), project), token);
+                result = await Task.Run(() =>
+                {
+                    server.RememberCopyReport(current, project.Id);
+                    return server.PublishCopyAsync(order.Id, project.Id, token, root, project.NativePath,
+                        WorkflowOfficeProjectPaths.AcceptedReportName(current, project.Id), project);
+                }, token);
             }
             catch (WorkflowOfficeSyncUnavailableException ex) { result = new(0, [], ex.Message); }
         },

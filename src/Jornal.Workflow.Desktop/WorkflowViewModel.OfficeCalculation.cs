@@ -17,7 +17,9 @@ public partial class WorkflowViewModel
     {
         offline = offline || ShowOfflineJournal;
         using var lease = remote.LockCalculationDraft(order.Id);
-        var draft = await Task.Run(() => remote.PreserveCalculationDraftAsync(order, actor, inputs, token, queuedForOffice: offline), token);
+        // The confirmed save must survive an exit before the first network request.
+        var draft = await Task.Run(() => remote.PreserveCalculationDraftAsync(order, actor, inputs, token, queuedForOffice: true), token);
+        _syncOfficeCalculations = true;
         if (offline)
         {
             await QueueOfflineCalculationAsync(remote, draft, token);
@@ -110,13 +112,20 @@ public partial class WorkflowViewModel
         var orderAfterWrite = saved.Orders.SingleOrDefault(candidate => candidate.Id == pending.OrderId);
         if (orderAfterWrite is null || !pending.IsSavedIn(orderAfterWrite))
             throw new WorkflowOutcomeUnknownException();
-        await FinishOfficeCalculationDraftAsync(remote, pending);
+        await FinishOfficeCalculationDraftAsync(remote, pending, orderAfterWrite);
         return saved;
     }
 
-    private static async Task FinishOfficeCalculationDraftAsync(WorkflowOfficeStorageClient remote, WorkflowOfficeCalculationDraft draft)
+    private static async Task FinishOfficeCalculationDraftAsync(WorkflowOfficeStorageClient remote, WorkflowOfficeCalculationDraft draft, WorkflowOrder order)
     {
-        try { await Task.Run(() => remote.FinishCalculationDraft(draft, archive: false)); }
+        try
+        {
+            await Task.Run(() =>
+            {
+                remote.FinishCalculationDraft(draft, archive: false);
+                foreach (var entry in draft.Entries) remote.RememberCopyReport(order, entry.ProjectId);
+            });
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or WorkflowValidationException)
         {
             // The server already confirmed the calculation. A pending record left on disk is checked again on retry.
@@ -179,7 +188,7 @@ public partial class WorkflowViewModel
         var order = latest.Orders.SingleOrDefault(candidate => candidate.Id == pending.OrderId);
         if (order is not null && pending.IsSavedIn(order))
         {
-            await FinishOfficeCalculationDraftAsync(remote, pending);
+            await FinishOfficeCalculationDraftAsync(remote, pending, order);
             return latest;
         }
         if (order is not { IsDeleted: false } || order.Version != pending.OrderVersion || order.HasProjectRename ||
@@ -237,7 +246,7 @@ public partial class WorkflowViewModel
                 }
                 break;
             }
-            catch (WorkflowConflictException)
+            catch (Exception ex) when (ex is WorkflowConflictException or WorkflowOfficeCalculationDraftBusyException)
             {
                 if (current()) _syncOfficeCalculations = true;
             }

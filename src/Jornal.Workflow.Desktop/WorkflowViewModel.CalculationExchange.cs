@@ -11,7 +11,7 @@ public partial class WorkflowViewModel
     [ObservableProperty] private string? _calculationExchangeStatus;
 
     internal string? CalculationExchangeRoot => _localPreferences.CalculationExchangeRoot;
-    public bool ShowCalculationExchange => CalculationExchangeRoot is not null && _store is WorkflowMdbStore;
+    public bool ShowCalculationExchange => !IsRemoteStorage && CalculationExchangeRoot is not null && _store is WorkflowMdbStore;
     public bool ShowCalculationExchangeStatus => ShowCalculationExchange || IsRemoteStorage && CalculationExchangeStatus is not null;
     partial void OnCalculationExchangeStatusChanged(string? value) => OnPropertyChanged(nameof(ShowCalculationExchangeStatus));
 
@@ -36,37 +36,6 @@ public partial class WorkflowViewModel
         catch (WorkflowValidationException ex) { return ex.Message; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
         { return "Не удалось сохранить папку обмена расчётами. Проверьте доступ к настройкам."; }
-    }
-
-    internal async Task ExportCalculationDraftsAsync(CancellationToken token)
-    {
-        if (!CanUse || CalculationExchangeRoot is not { } folder || _connection.RemoteClient is not { } client) return;
-        CalculationExchangeStatus = null;
-        await RunAsync(async () =>
-        {
-            var (exported, processed, problems) = await Task.Run(async () =>
-            {
-                var count = 0;
-                string? status = null;
-                var errors = new List<string>();
-                foreach (var id in client.PendingCalculationOrders(token, refresh: true))
-                {
-                    token.ThrowIfCancellationRequested();
-                    try
-                    {
-                        if (await WorkflowCalculationExport.ExportAsync(client, id, folder, token) is { } result) status = result;
-                        else count++;
-                    }
-                    catch (WorkflowValidationException ex) { errors.Add(ex.Message); }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-                    { errors.Add("Файлы черновика или папка обмена заняты либо недоступны."); }
-                }
-                return (count, status, errors);
-            }, token);
-            if (exported > 0) CalculationExchangeStatus = $"Пакетов в папке обмена: {exported}. Ожидают загрузки на Диск и принятия в офисе.";
-            else if (problems.Count == 0) CalculationExchangeStatus = processed ?? "Нет сохранённых черновиков расчётов.";
-            if (problems.Count > 0) Error = $"Не выгружено черновиков: {problems.Count}. {problems[0]}";
-        }, "Не удалось выгрузить расчёты. Проверьте папку обмена.");
     }
 
     private async Task RetryCalculationExchangeAsync(WorkflowOfficeStorageClient client, Guid actor, Func<bool> current, CancellationToken token)

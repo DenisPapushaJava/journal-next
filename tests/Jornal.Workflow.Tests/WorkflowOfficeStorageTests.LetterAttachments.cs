@@ -16,15 +16,17 @@ namespace Jornal.Workflow.Tests;
 public sealed partial class WorkflowOfficeStorageTests
 {
     [AvaloniaTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task RemoteLetterUsesAWorkingCopyWithoutSendingThePackageOrManagerMaps(bool zip)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task RemoteLetterUsesAWorkingCopyWithoutSendingThePackageOrManagerMaps(bool zip, bool legacyCopy)
     {
         var token = TestContext.Current.CancellationToken;
         using var office = new MapSigningFixture("HansLaser");
         using var files = new WorkingFiles();
         var nativeName = Path.GetFileName(office.Project.NativePath!);
-        var officeFolder = $@"\\server\Projects\2026\10\29\2026-10-29-121314 ЗПТО\{office.Project.Name}";
+        var officeFolder = legacyCopy ? $@"\\server\Projects\{office.Project.Name}" :
+            $@"\\server\Projects\2026\10\29\2026-10-29-121314 ЗПТО\{office.Project.Name}";
         var project = office.Project with { NativePath = officeFolder + "\\" + nativeName };
         var specification = Assert.Single(office.Order.Specifications);
         const string reportName = "Спецификация.pdf";
@@ -35,6 +37,7 @@ public sealed partial class WorkflowOfficeStorageTests
             new("1029-121314", "29.10.2026", "Ст3", "Базовая", "4", "Лист", "1", "10", "2", "12", "00:01"));
         var order = office.Order with
         {
+            ReferenceNumber = "2026-10-29-121314",
             Projects = [project],
             Specifications = [specification with { Current = specification.Current with { Report = report, SourcePath = officeFolder + "\\" + reportName } }]
         };
@@ -87,11 +90,16 @@ public sealed partial class WorkflowOfficeStorageTests
             button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await WaitUntil(() => window.Revealed is not null);
             var package = window.Revealed!;
-            Assert.StartsWith(Path.Combine(files.DirectoryPath, ".office-letters") + Path.DirectorySeparatorChar, package);
+            var copy = Assert.IsType<string>(files.Client.DownloadedCalculationFolder(project.Id));
+            var attachments = legacyCopy
+                ? Path.Combine(files.DirectoryPath, ".office-letters", files.Client.Settings.DatabaseId.ToString("N"), order.Id.ToString("N"))
+                : Path.GetDirectoryName(copy)!;
+            var customer = book.Customers.Single(c => c.Id == order.CustomerId).Name;
+            var title = $"{customer} (2026-10-29) Спецификации и раскрои";
+            Assert.Equal(Path.Combine(attachments, WorkflowLetterAttachments.FolderName, zip ? title + ".zip" : title), package);
             var bundleName = zip ? project.Name + "-Блок-Карта.pdf" : oldBundleName;
             if (zip)
             {
-                Assert.Equal("Спецификации и раскрои.zip", Path.GetFileName(package));
                 using var archive = ZipFile.OpenRead(package);
                 Assert.Equal(new[] { bundleName, reportName }.Order(), archive.Entries.Select(e => e.FullName).Order());
                 using var reader = new StreamReader(archive.GetEntry(bundleName)!.Open());
@@ -102,7 +110,6 @@ public sealed partial class WorkflowOfficeStorageTests
                 Assert.Equal(reportContents, await File.ReadAllTextAsync(Path.Combine(package, reportName), token));
                 Assert.Contains("First sheet", await File.ReadAllTextAsync(Path.Combine(package, bundleName), token));
             }
-            var copy = Assert.IsType<string>(files.Client.DownloadedCalculationFolder(project.Id));
             Assert.Equal("Previous office bundle", files.Office[oldBundleName]);
             Assert.False(File.Exists(Path.Combine(copy, oldBundleName)));
             Assert.Equal(new[] { nativeName, reportName, "Лист-1.DOC", "Лист-2.DOC" }.Order(), files.Downloads.Order());
