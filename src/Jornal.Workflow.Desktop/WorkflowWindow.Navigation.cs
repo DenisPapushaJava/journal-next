@@ -97,7 +97,7 @@ public partial class WorkflowWindow
         WorkflowOfficePendingFiles? files;
         try
         {
-            var scan = model.RefreshOfficePendingFilesAsync(checking.Token, orderScope: scope);
+            var scan = model.RefreshOfficePendingFilesAsync(checking.Token, orderScope: scope, includeDetails: exit is null);
             await Task.WhenAny(scan, choice.Task);
             if (choice.Task.IsCompleted)
             {

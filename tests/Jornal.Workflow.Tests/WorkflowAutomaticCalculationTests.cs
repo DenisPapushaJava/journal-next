@@ -251,7 +251,8 @@ public sealed class WorkflowAutomaticCalculationTests
             var selection = review.Selected;
             Assert.Same(selection, review.Selected); Assert.True(review.SaveCommand.CanExecute(null));
             Click(dialog.FindControl<Button>("SaveWorkflowReports")!);
-            await Until(() => window.OwnedWindows.Count == 0 && f.Model.ResultText.Length > 0);
+            await Until(() => window.OwnedWindows.Count == 0 && !f.Model.IsBusy && f.Model.ResultText.Length > 0 &&
+                f.Model.CanOpenLetterAttachments);
             Assert.Equal(0, f.Model.OrderTabIndex);
             Assert.Contains("09Г2С", f.Model.ResultText);
             var saved = Assert.Single((await f.Store.ReadAsync(Token)).Orders.Single().Specifications).Current;

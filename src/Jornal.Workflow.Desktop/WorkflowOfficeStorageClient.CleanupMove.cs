@@ -62,7 +62,11 @@ internal sealed partial class WorkflowOfficeStorageClient
             }
         }
         else if (sourceExists) RequireCleanupOwner(move.Folder, original);
-        else if (finished) File.Delete(location);
+        else if (finished)
+        {
+            File.Delete(location);
+            ForgetCopyReport(original);
+        }
         else throw new WorkflowValidationException($"Не удалось найти копию в «{move.Folder}» или «{detached}». Проверьте доступ к локальной папке.");
         if (move.InContainer)
         {

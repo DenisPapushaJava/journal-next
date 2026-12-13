@@ -87,8 +87,8 @@ public sealed class ProjectMaintenanceWindowTests
             Assert.False(Assert.Single(f.Model.Projects).IsIncluded); Assert.Contains("Исключён", f.Model.Projects[0].State);
             var excludedInfo = grid.GetVisualDescendants().OfType<TextBlock>().Where(t => t.IsEffectivelyVisible && t.Classes.Contains("workflowProjectInfo")).ToArray();
             Assert.Equal(6, excludedInfo.Length);
-            Assert.Equal("—", excludedInfo.Single(t => t.Classes.Contains("projectChamfer")).Text);
-            Assert.Equal("—", excludedInfo.Single(t => t.Classes.Contains("projectBending")).Text);
+            Assert.Equal("", excludedInfo.Single(t => t.Classes.Contains("projectChamfer")).Text);
+            Assert.Equal("", excludedInfo.Single(t => t.Classes.Contains("projectBending")).Text);
             Assert.All(excludedInfo, text =>
             {
                 Assert.Contains("excluded", text.Classes); Assert.Equal(FontWeight.Normal, text.FontWeight);

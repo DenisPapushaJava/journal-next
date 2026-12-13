@@ -158,7 +158,10 @@ public sealed class ProjectWorkflowTests
         await File.WriteAllTextAsync(file, "Эскиз", token);
         await f.Model.ReloadCommand.ExecuteAsync(null);
         Assert.True(Assert.Single(f.Model.Projects).Project.HasPlannedBending);
-        Assert.Equal("✓", Assert.Single(f.Model.Projects).BendingMark);
+        var pendingRow = Assert.Single(f.Model.Projects);
+        Assert.Equal("✓", pendingRow.BendingMark);
+        Assert.Empty(pendingRow.ChamferMark);
+        Assert.Equal("—", pendingRow.Total);
         Assert.Empty(f.Model.Drafts);
 
         if (removeBeforeCalculation)
@@ -169,7 +172,7 @@ public sealed class ProjectWorkflowTests
             Assert.Null(f.Model.Error);
             Assert.Same(projectRow, Assert.Single(f.Model.Projects));
             Assert.False(projectRow.Project.HasPlannedBending);
-            Assert.Equal("—", projectRow.BendingMark);
+            Assert.Empty(projectRow.BendingMark);
             Assert.Same(orderRow, f.Model.SelectedOrder);
             Assert.Same(projectRow, f.Model.SelectedProject);
         }
@@ -191,6 +194,7 @@ public sealed class ProjectWorkflowTests
         Assert.False(Assert.Single(f.Model.Projects).Project.HasPlannedBending);
         var bendingSaved = !removeBeforeCalculation && !removeInReview;
         Assert.Equal(bendingSaved, Assert.Single(f.Model.Drafts).Saved!.Parameters.HasBending);
+        Assert.Equal(bendingSaved ? "✓" : "", Assert.Single(f.Model.Projects).BendingMark);
         if (bendingSaved)
         {
             f.Model.SelectedDraft!.HasBending = false;

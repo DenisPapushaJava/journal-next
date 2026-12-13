@@ -1,6 +1,8 @@
+using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Jornal.Workflow.Core;
 using UglyToad.PdfPig;
 
@@ -10,10 +12,11 @@ public static class WorkflowLetterAttachments
 {
     public const string FolderName = "Вложения для письма";
     public const int MaximumMapBytes = 50 * 1024 * 1024;
-    private const string ZipName = "Спецификации и раскрои.zip";
     private const string Marker = ".workflow-attachments.json";
     private sealed record Attachment(ShopTreeFile File, string Source, string? WorkingReport = null, bool IsReport = false);
-    private sealed record Receipt(ShopTreeFile[] Files, ShopTreeFile? Archive);
+    private sealed record ArchiveFile(string RelativePath, long Length, DateTime? LastWriteUtc = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Sha256 = null);
+    private sealed record Receipt(ShopTreeFile[] Files, ArchiveFile? Archive, string? Folder = null);
     public sealed record Package(string Path, string? Warning);
 
     public static bool SameSources(WorkflowOrder expected, WorkflowOrder current, bool compareOrderFolder = true) =>
@@ -30,17 +33,19 @@ public static class WorkflowLetterAttachments
 
     public static async Task<Package> BuildAsync(WorkflowOrder order, IReadOnlyList<WorkflowMachine> machines,
         IReadOnlyList<(Guid ProjectId, string Path)> hansMaps, bool zip, Func<CancellationToken, Task> validate, CancellationToken token,
-        string? localOrderFolder = null, IReadOnlyDictionary<Guid, IReadOnlySet<string>>? excludedCards = null)
+        string? localOrderFolder = null, IReadOnlyDictionary<Guid, IReadOnlySet<string>>? excludedCards = null, string customer = "")
     {
         var folder = localOrderFolder ?? OrderFolder(order);
         if (!Path.IsPathFullyQualified(folder) || !Directory.Exists(folder))
             throw new WorkflowValidationException("Рабочая папка заявки недоступна.");
         var destination = Path.Combine(folder, FolderName);
         var state = Path.Combine(folder, ".workflow-letter");
+        var title = OutputTitle(order, customer, destination);
+        var outputName = zip ? title + ".zip" : title;
         ShopFileSystem.RequireOrdinaryPath(destination);
         ShopFileSystem.RequireOrdinaryPath(state);
 
-        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Marker, ZipName };
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var attachments = new List<Attachment>();
         var selection = Selection(order).ToArray();
         foreach (var spec in selection)
@@ -82,59 +87,76 @@ public static class WorkflowLetterAttachments
 
         Directory.CreateDirectory(state);
         WorkflowServiceFiles.TryHide(state);
-        var staged = Path.Combine(state, Guid.NewGuid().ToString("N"));
         var previous = Path.Combine(state, "previous");
+        var rename = Path.Combine(state, "rename");
         var gatePath = Path.Combine(state, "publish.lock");
         ShopFileSystem.RequireOrdinaryPath(gatePath);
         using var gate = new FileStream(gatePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        var (replaceFolder, existing) = await ReadOwnedAsync(destination, token, allowMissingZip: zip);
+        var (replaceFolder, existing) = await ReadOwnedAsync(destination, token, allowMissingOutput: true);
         if (!replaceFolder)
         {
-            existing = await RestorePreviousAsync(previous, destination, token);
+            existing = await RestorePreviousAsync(previous, destination, token) ??
+                await RestorePreviousAsync(rename, destination, token);
             replaceFolder = existing is not null;
         }
         var files = attachments.Select(a => a.File).ToArray();
         var existingArchive = existing?.Archive;
         var sameFiles = existing?.Files.SequenceEqual(files) == true;
-        if (sameFiles && (zip ? existingArchive?.RelativePath == ZipName : existingArchive is null))
+        var reusableArchive = zip && sameFiles ? await MatchingArchiveAsync(destination, existingArchive, token) : null;
+        var alreadyPublished = zip ? reusableArchive?.RelativePath == outputName && existingArchive?.LastWriteUtc is not null
+            : existing?.Folder == outputName;
+        if (sameFiles && alreadyPublished)
         {
             await validate(token);
-            return new(zip ? Path.Combine(destination, ZipName) : destination, warning);
+            return new(Path.Combine(destination, outputName), warning);
         }
 
+        var freshStage = Path.Combine(state, Guid.NewGuid().ToString("N"));
+        // A fixed rename stage lets the next open recover the ZIP even after the only copy has moved here.
+        var staged = reusableArchive is null ? freshStage : rename;
+        if (staged == rename)
+        {
+            ShopFileSystem.RequireOrdinaryPath(rename);
+            if (Directory.Exists(rename)) Directory.Move(rename, freshStage);
+        }
         Directory.CreateDirectory(staged);
+        var archiveInStage = false;
         try
         {
-            ShopTreeFile? archive = null;
-            if (zip && sameFiles && existingArchive is not null)
+            var stagedOutput = Path.Combine(staged, outputName);
+            var archive = reusableArchive is null ? null : reusableArchive with { RelativePath = outputName };
+            if (archive is null)
             {
-                archive = existingArchive with { RelativePath = ZipName };
-                await WorkflowShopTransfer.CopyFileAsync(Path.Combine(destination, existingArchive.RelativePath),
-                    Path.Combine(staged, ZipName), archive, token);
-            }
-            else
-            {
+                // Stage the files in their own directory in either format, away from service files and the ZIP name.
+                var payload = Directory.CreateDirectory(Path.Combine(staged, zip ? "files" : outputName)).FullName;
+                var previousFiles = sameFiles && existingArchive is null
+                    ? Path.Combine(destination, existing?.Folder ?? "") : null;
                 foreach (var attachment in attachments)
                 {
-                    var target = Path.Combine(staged, attachment.File.RelativePath);
-                    try { await CopyAsync(attachment, target, token); }
+                    var target = Path.Combine(payload, attachment.File.RelativePath);
+                    try
+                    {
+                        if (previousFiles is null) await CopyAsync(attachment, target, token);
+                        else await WorkflowShopTransfer.CopyFileAsync(Path.Combine(previousFiles, attachment.File.RelativePath),
+                            target, attachment.File, token);
+                    }
                     catch (Exception ex) when (!attachment.IsReport && IsFileProblem(ex))
                     {
                         File.Delete(target);
                         warning ??= $"Карта «{Path.GetFileName(attachment.Source)}» недоступна или изменилась.";
                     }
                 }
-                files = files.Where(file => File.Exists(Path.Combine(staged, file.RelativePath))).ToArray();
+                files = files.Where(file => File.Exists(Path.Combine(payload, file.RelativePath))).ToArray();
                 if (zip)
                 {
-                    var path = Path.Combine(staged, ZipName);
-                    await WriteZipAsync(path, staged, files, token);
-                    var (length, hash) = await ShopFileSystem.FingerprintAsync(path, token);
-                    archive = new(ZipName, length, hash);
+                    await WriteZipAsync(stagedOutput, payload, files, token);
+                    Directory.Delete(payload);
+                    var info = new FileInfo(stagedOutput);
+                    archive = new(outputName, info.Length, info.LastWriteTimeUtc);
                 }
             }
             var receipt = Path.Combine(staged, Marker);
-            await File.WriteAllTextAsync(receipt, JsonSerializer.Serialize(new Receipt(files, archive)), token);
+            await File.WriteAllTextAsync(receipt, JsonSerializer.Serialize(new Receipt(files, archive, zip ? null : outputName)), token);
             WorkflowServiceFiles.TryHide(receipt);
 
             await validate(token);
@@ -142,24 +164,67 @@ public static class WorkflowLetterAttachments
             if (replaceFolder)
             {
                 // Keep unverified remnants and free the rollback path for this replacement.
-                if (Directory.Exists(previous)) Directory.Move(previous, staged + "-previous");
+                if (Directory.Exists(previous)) Directory.Move(previous, freshStage + "-previous");
                 Directory.Move(destination, previous);
             }
+            var previousArchive = reusableArchive is null ? null : Path.Combine(previous, reusableArchive.RelativePath);
             try
             {
-                if (replaceFolder) await ReadOwnedAsync(previous, token, allowMissingZip: zip);
+                if (replaceFolder) await ReadOwnedAsync(previous, token, allowMissingOutput: true);
                 token.ThrowIfCancellationRequested();
+                if (previousArchive is not null)
+                {
+                    File.Move(previousArchive, stagedOutput);
+                    archiveInStage = true;
+                }
                 Directory.Move(staged, destination);
             }
             catch
             {
+                if (archiveInStage)
+                {
+                    File.Move(stagedOutput, previousArchive!);
+                    archiveInStage = false;
+                }
                 if (replaceFolder && !Directory.Exists(destination)) Directory.Move(previous, destination);
                 throw;
             }
             if (replaceFolder) TryRemove(previous);
-            return new(zip ? Path.Combine(destination, ZipName) : destination, warning);
+            return new(Path.Combine(destination, outputName), warning);
         }
-        finally { TryRemove(staged); }
+        finally { if (!archiveInStage) TryRemove(staged); }
+    }
+
+    private static async Task<ArchiveFile?> MatchingArchiveAsync(string folder, ArchiveFile? archive, CancellationToken token)
+    {
+        if (archive is null) return null;
+        var info = new FileInfo(Path.Combine(folder, archive.RelativePath));
+        if (!info.Exists || info.Length != archive.Length || info.Length == 0) return null;
+        var lastWriteUtc = info.LastWriteTimeUtc;
+        if (archive.LastWriteUtc is { } saved) return saved == lastWriteUtc ? archive : null;
+        // An older receipt only has a checksum. Verify it once before preserving the archive.
+        try
+        {
+            if (archive.Sha256 is not null && await ShopFileSystem.FingerprintAsync(info.FullName, token) == (archive.Length, archive.Sha256))
+                return archive with { LastWriteUtc = lastWriteUtc, Sha256 = null };
+        }
+        catch (Exception ex) when (IsFileProblem(ex)) { }
+        return null;
+    }
+
+    private static string OutputTitle(WorkflowOrder order, string customer, string destination)
+    {
+        var date = WorkflowOrderNumbers.IsValid(order.ReferenceNumber) ? order.ReferenceNumber[..10] :
+            order.CreatedAt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var suffix = $" ({date}) Спецификации и раскрои";
+        // Keep the readable ZIP name short on long paths, including when it is revealed in Explorer.
+        var limit = Math.Clamp(259 - destination.Length - 1 - suffix.Length - ".zip".Length, 8, 60);
+        var name = new string(customer.Select(c => WorkflowWindowsFolderName.IsInvalidCharacter(c) ? '_' : c).ToArray()).Trim();
+        name = name[..Math.Min(name.Length, limit)].TrimEnd(' ', '.');
+        if (name.Length > 0 && char.IsHighSurrogate(name[^1])) name = name[..^1];
+        if (string.IsNullOrWhiteSpace(name)) name = "Заказчик";
+        var title = name + suffix;
+        return WorkflowWindowsFolderName.IsReserved(title) ? "_" + title : title;
     }
 
     private static async Task<List<Attachment>> FindPdfMapsAsync(CuttingProject project, WorkflowShopDiscovery.Rule rule,
@@ -253,12 +318,12 @@ public static class WorkflowLetterAttachments
         }
     }
 
-    private static async Task<(bool Exists, Receipt? Receipt)> ReadOwnedAsync(string path, CancellationToken token, bool allowMissingZip = false)
+    private static async Task<(bool Exists, Receipt? Receipt)> ReadOwnedAsync(string path, CancellationToken token, bool allowMissingOutput = false)
     {
         ShopFileSystem.RequireOrdinaryPath(path);
         if (!Directory.Exists(path)) return (false, null);
         var names = Directory.EnumerateFileSystemEntries(path).Select(Path.GetFileName).ToHashSet(StringComparer.Ordinal);
-        if (allowMissingZip && names.Count == 0) return (true, null);
+        if (allowMissingOutput && names.Count == 0) return (true, null);
         if (!names.Remove(Marker)) throw CannotReplace();
         var marker = Path.Combine(path, Marker);
         ShopFileSystem.RequireOrdinaryPath(marker);
@@ -268,10 +333,26 @@ public static class WorkflowLetterAttachments
         try { saved = JsonSerializer.Deserialize<Receipt>(await File.ReadAllTextAsync(marker, token)); }
         catch (JsonException) { throw CannotReplace(); }
         if (saved?.Files is not { Length: > 0 }) throw CannotReplace();
-        if (allowMissingZip && saved.Archive is not null && names.Count == 0) return (true, null);
-        var expected = saved.Archive is { } zip ? [zip] : saved.Files;
-        if (names.Count != expected.Length) throw CannotReplace();
-        foreach (var file in expected)
+        if (allowMissingOutput && (saved.Archive is not null || saved.Folder is not null) && names.Count == 0) return (true, null);
+        if (saved.Archive is { } zip)
+        {
+            if (saved.Folder is not null || !WorkflowWindowsFolderName.IsValid(zip.RelativePath) || !names.SetEquals([zip.RelativePath]))
+                throw CannotReplace();
+            var archive = Path.Combine(path, zip.RelativePath);
+            ShopFileSystem.RequireOrdinaryPath(archive);
+            if (!File.Exists(archive)) throw CannotReplace();
+            return (true, saved);
+        }
+        if (saved.Folder is { } folder)
+        {
+            if (!WorkflowWindowsFolderName.IsValid(folder) || !names.SetEquals([folder])) throw CannotReplace();
+            path = Path.Combine(path, folder);
+            ShopFileSystem.RequireOrdinaryPath(path);
+            if (!Directory.Exists(path)) throw CannotReplace();
+            names = Directory.EnumerateFileSystemEntries(path).Select(Path.GetFileName).ToHashSet(StringComparer.Ordinal);
+        }
+        if (names.Count != saved.Files.Length) throw CannotReplace();
+        foreach (var file in saved.Files)
         {
             if (file is null || !WorkflowWindowsFolderName.IsValid(file.RelativePath) || !names.Remove(file.RelativePath))
                 throw CannotReplace();

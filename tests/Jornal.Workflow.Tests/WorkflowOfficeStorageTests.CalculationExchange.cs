@@ -59,39 +59,34 @@ public sealed partial class WorkflowOfficeStorageTests
             var bytes = "<html><body>Обычный документ</body></html>"u8.ToArray();
             snapshot = snapshot with { Bytes = bytes, Sha256 = Hash(bytes) };
         }
-        var requests = 0;
-        using var http = new HttpClient(new Handler((_, _) =>
-        {
-            requests++;
-            throw new HttpRequestException("Нет связи с офисом.");
-        }));
+        using var http = new HttpClient(new Handler((_, _) => throw new HttpRequestException("Нет связи с офисом.")));
         var settings = new WorkflowOfficeStorageSettings(Address, office.Id, Guid.NewGuid(), true);
         var client = new WorkflowOfficeStorageClient(settings, StorageToken, home, http, http);
         var homePreferences = new WorkflowPreferences
         { UseOfficeStorage = true, OfficeStorage = settings, EmployeeId = order.TechnologistId };
         var homePreferencesStore = new WorkflowPreferencesStore(Path.Combine(home, "preferences.json"));
         homePreferencesStore.Save(homePreferences);
+        client.RememberOfflineJournal(book, DateTimeOffset.UtcNow);
         using (client.LockCalculationDraft(order.Id))
             await client.PreserveCalculationDraftAsync(order, order.TechnologistId,
-                [new(project.Id, parsed.Number, parsed.DocumentDate(), parameters, rate, project.ImportProfile, snapshot, WorkflowReportCandidate.Values(parsed))], token);
+                [new(project.Id, parsed.Number, parsed.DocumentDate(), parameters, rate, project.ImportProfile, snapshot, WorkflowReportCandidate.Values(parsed))],
+                token, queuedForOffice: true);
         var remote = new WorkflowViewModel(client.CreateStore(), new(new WorkflowAppUpdater()),
             preferences: homePreferencesStore, initialPreferences: homePreferences, remoteTransport: client);
         try
         {
             await remote.ReloadCommand.ExecuteAsync(null);
-            Assert.NotNull(remote.Error);
-            Assert.False(remote.ShowCalculationExchange);
+            Assert.True(remote.ShowOfflineJournal);
             using var form = remote.CreateGeneralSettings();
             form.SelectedSectionIndex = 1;
             form.CalculationExchangeRoot = exchange;
             await form.SaveCommand.ExecuteAsync(null);
             Assert.Null(form.Error);
             Assert.Equal(exchange, homePreferencesStore.Load().CalculationExchangeRoot);
-            Assert.True(remote.ShowCalculationExchange);
-            var beforeExport = requests;
-            await remote.ExportCalculationDraftsAsync(token);
-            Assert.Equal(beforeExport, requests);
-            Assert.Contains("Пакетов в папке обмена: 1", remote.CalculationExchangeStatus);
+            Assert.False(remote.ShowCalculationExchange);
+            await remote.SynchronizeOfficeOrdersAsync(DateTimeOffset.UtcNow, token);
+            Assert.Contains("Расчёт сохранён в папке обмена", remote.CalculationExchangeStatus);
+            Assert.True(remote.ShowCalculationExchangeStatus);
             Assert.True(client.HasCalculationDraft(order.Id));
         }
         finally { remote.Detach(); }
@@ -207,6 +202,8 @@ public sealed partial class WorkflowOfficeStorageTests
         {
             await local.ReloadCommand.ExecuteAsync(null);
             Assert.Null(local.Error);
+            Assert.True(local.ShowCalculationExchange);
+            Assert.True(local.ShowCalculationExchangeStatus);
             target.LoseNextWriteReply = scenario == "ответ о записи потерян";
             await local.ImportCalculationPackageAsync(package, token);
             var beforeRetry = target.Requests.Count(request => request.Operation == WorkflowAccessOperation.Apply);

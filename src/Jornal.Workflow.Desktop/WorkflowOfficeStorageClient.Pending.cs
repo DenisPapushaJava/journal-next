@@ -7,19 +7,82 @@ namespace Jornal.Workflow.Desktop;
 internal sealed record WorkflowOfficePendingFiles(Guid[] Projects, Guid[] Unavailable, bool IndexUnavailable = false)
 {
     public bool Incomplete => IndexUnavailable || Unavailable.Length > 0;
+    internal WorkflowOfficePendingCopy[] Details { get; init; } = [];
 
     internal WorkflowOfficePendingFiles Update(IReadOnlySet<Guid> scope, WorkflowOfficePendingFiles latest) => latest.IndexUnavailable
         ? this with { IndexUnavailable = true }
         : new(Projects.Where(id => !scope.Contains(id)).Concat(latest.Projects).ToArray(),
-            Unavailable.Where(id => !scope.Contains(id)).Concat(latest.Unavailable).ToArray(), IndexUnavailable);
+            Unavailable.Where(id => !scope.Contains(id)).Concat(latest.Unavailable).ToArray(), IndexUnavailable)
+        { Details = Details.Where(copy => !scope.Contains(copy.ProjectId)).Concat(latest.Details).ToArray() };
+}
+
+internal sealed class WorkflowOfficePendingCopy(Guid projectId)
+{
+    internal Guid ProjectId { get; } = projectId;
+    internal string? Folder { get; set; }
+    internal string? AcceptedReport { get; set; }
+    internal List<string> ChangedFiles { get; } = [];
+    internal List<string> UnreadableFiles { get; } = [];
+    internal bool Incomplete { get; set; }
+    internal string? Problem { get; set; }
 }
 
 internal sealed record WorkflowOfficeFileBatch(int Completed, int Sent, string[] Problems);
 
 internal sealed partial class WorkflowOfficeStorageClient
 {
+    private const string CopyReportSuffix = ".accepted-report.json";
+    private sealed record CopyReport(long OrderVersion, string? Name);
+
+    internal void RememberCopyReport(WorkflowOrder order, Guid project)
+    {
+        var original = DefaultCopyFolder(project);
+        var location = original + ".location";
+        if (!Directory.Exists(original) && !File.Exists(location)) return;
+        var file = original + CopyReportSuffix;
+        var name = WorkflowOfficeProjectPaths.AcceptedReportName(order, project);
+        if (name is not null && !WorkflowWindowsFolderName.IsValid(name)) return;
+        try
+        {
+            WorkflowOfficeProjectPaths.RequireOrdinaryCopyPath(original + ".lock");
+            using var lease = LockCopy(original);
+            if (!Directory.Exists(original) && !File.Exists(location)) return;
+            var saved = ReadCopyReport(file);
+            if (saved is not null && saved.OrderVersion >= order.Version || saved is null && name is null) return;
+            WriteLocalState(file, JsonSerializer.SerializeToUtf8Bytes(new CopyReport(order.Version, name), JsonOptions));
+        }
+        catch (Exception ex) when (IsCopyUnavailable(ex)) { /* The report name is only a local hint. */ }
+    }
+
+    private static CopyReport? ReadCopyReport(string path)
+    {
+        if (!File.Exists(path)) return null;
+        try
+        {
+            WorkflowOfficeProjectPaths.RequireOrdinaryCopyPath(path);
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            if (file.Length is <= 0 or > 4096) return null;
+            var report = JsonSerializer.Deserialize<CopyReport>(file, JsonOptions);
+            return report is { OrderVersion: > 0 } && (report.Name is null || WorkflowWindowsFolderName.IsValid(report.Name))
+                ? report : null;
+        }
+        catch (Exception ex) when (IsCopyUnavailable(ex)) { return null; }
+    }
+
+    private static void ForgetCopyReport(string original)
+    {
+        var path = original + CopyReportSuffix;
+        if (!File.Exists(path)) return;
+        try
+        {
+            WorkflowOfficeProjectPaths.RequireOrdinaryCopyPath(path);
+            File.Delete(path);
+        }
+        catch (Exception ex) when (IsCopyUnavailable(ex)) { /* This hint can be refreshed on the next download. */ }
+    }
+
     internal async Task<WorkflowOfficePendingFiles> ScanPendingFilesAsync(CancellationToken token, IReadOnlySet<Guid>? scope = null,
-        CuttingProject[]? orderProjects = null, string? copiesRoot = null)
+        CuttingProject[]? orderProjects = null, string? copiesRoot = null, bool includeDetails = false)
     {
         IEnumerable<(Guid Id, string? NativePath)> copies;
         try
@@ -31,20 +94,33 @@ internal sealed partial class WorkflowOfficeStorageClient
 
         var pending = new List<Guid>();
         var unavailable = new List<Guid>();
+        var details = includeDetails ? new List<WorkflowOfficePendingCopy>() : null;
         foreach (var (id, nativePath) in copies)
         {
             token.ThrowIfCancellationRequested();
+            var detail = details is null ? null : new WorkflowOfficePendingCopy(id);
+            bool? changed;
             try
             {
-                switch (await HasPendingFilesAsync(id, copiesRoot, nativePath, token, indexedCopy: orderProjects is null))
-                {
-                    case true: pending.Add(id); break;
-                    case null: unavailable.Add(id); break;
-                }
+                changed = await HasPendingFilesAsync(id, copiesRoot, nativePath, token, indexedCopy: orderProjects is null, detail: detail);
             }
-            catch (Exception ex) when (IsCopyUnavailable(ex)) { unavailable.Add(id); }
+            catch (Exception ex) when (IsCopyUnavailable(ex))
+            {
+                changed = null;
+                if (detail is not null && ex is WorkflowValidationException) detail.Problem = ex.Message;
+            }
+            var incomplete = changed is null || detail is { Incomplete: true };
+            if (changed is true) pending.Add(id);
+            if (incomplete) unavailable.Add(id);
+            if (detail is not null && (changed is true || incomplete))
+            {
+                detail.Incomplete = incomplete;
+                if (orderProjects is null && detail.ChangedFiles.Count > 0)
+                    detail.AcceptedReport = ReadCopyReport(DefaultCopyFolder(id) + CopyReportSuffix)?.Name;
+                details!.Add(detail);
+            }
         }
-        return new(pending.ToArray(), unavailable.ToArray());
+        return new(pending.ToArray(), unavailable.ToArray()) { Details = details?.ToArray() ?? [] };
     }
 
     private Guid[] FindLocalCopies(CancellationToken token)
@@ -90,6 +166,7 @@ internal sealed partial class WorkflowOfficeStorageClient
             {
                 try
                 {
+                    RememberCopyReport(target.Order, project);
                     var publication = await PublishCopyAsync(target.Order.Id, project, token, copiesRoot, target.Project.NativePath,
                         reportName: WorkflowOfficeProjectPaths.AcceptedReportName(target.Order, project), verifyProject: target.Project);
                     sent += publication.Sent;

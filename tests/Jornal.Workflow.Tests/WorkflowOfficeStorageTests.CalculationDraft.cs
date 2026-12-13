@@ -16,6 +16,9 @@ public sealed partial class WorkflowOfficeStorageTests
     [InlineData("новая запись в офисе")]
     [InlineData("новый файл в офисе")]
     [InlineData("сервер временно занят при чтении")]
+    [InlineData("черновик временно занят")]
+    [InlineData("сохранённый черновик временно занят")]
+    [InlineData("закрыто до первой отправки")]
     public async Task CalculationDraftSurvivesRestartAndChecksOfficeBeforeWritingAgain(string scenario)
     {
         using var fixture = new ProjectFixture();
@@ -31,16 +34,27 @@ public sealed partial class WorkflowOfficeStorageTests
         var prefs = new WorkflowPreferences { UseOfficeStorage = true, OfficeStorage = settings, EmployeeId = order.TechnologistId };
         var preferences = new WorkflowPreferencesStore(Path.Combine(profile, "preferences.json"));
         preferences.Save(prefs);
-        var failApply = true;
+        var stopBeforeSend = scenario == "закрыто до первой отправки";
+        var savedBeforeDisconnect = scenario is "ответ потерян" or "сохранённый черновик временно занят";
+        var failApply = !stopBeforeSend;
         var busyOnce = false;
         var applies = 0;
         var uploads = 0;
+        var queuedBeforeSend = false;
+        using var interrupted = CancellationTokenSource.CreateLinkedTokenSource(token);
+        WorkflowOfficeStorageClient? firstClient = null;
         using var http = new HttpClient(new Handler(async (request, cancellation) =>
         {
             var path = request.RequestUri!.AbsolutePath;
             if (path.EndsWith("/database", StringComparison.Ordinal))
             {
                 var access = (await request.Content!.ReadFromJsonAsync<WorkflowAccessRequest>(cancellation))!;
+                if (stopBeforeSend && !interrupted.IsCancellationRequested && firstClient?.HasCalculationDraft(order.Id) == true)
+                {
+                    queuedBeforeSend = firstClient.ReadCalculationDraft(order.Id)!.QueuedForOffice;
+                    interrupted.Cancel();
+                    throw new OperationCanceledException(interrupted.Token);
+                }
                 if (busyOnce && access.Operation == WorkflowAccessOperation.ReadOrders)
                 {
                     busyOnce = false;
@@ -52,7 +66,7 @@ public sealed partial class WorkflowOfficeStorageTests
                     if (failApply)
                     {
                         failApply = false;
-                        if (scenario == "ответ потерян") await office.SendAsync(access, cancellation);
+                        if (savedBeforeDisconnect) await office.SendAsync(access, cancellation);
                         throw new HttpRequestException("Соединение оборвалось после отправки спецификации.");
                     }
                 }
@@ -99,19 +113,29 @@ public sealed partial class WorkflowOfficeStorageTests
             model.OpenOrderCommand.Execute(null);
             return model;
         }
-        var firstClient = NewClient();
+        firstClient = NewClient();
         var local = await firstClient.OpenWorkingCopyAsync(order.Id, project.Id, token);
         await File.WriteAllTextAsync(Path.Combine(local.Folder, Path.GetFileName(officeFile)), ProjectFixture.Html(project, 12000), token);
         var first = await OpenOrderAsync(firstClient);
         CuttingParameters submittedParameters;
         try
         {
-            var attempt = Assert.IsType<WorkflowReportReviewViewModel>(await first.CalculateOrderAsync(token));
-            Assert.Null(attempt.Error);
-            Assert.True(attempt.QueuedForOffice);
-            Assert.Contains("на этом компьютере", first.CalculationExchangeStatus);
-            Assert.Equal(1, applies);
-            Assert.Equal(1, uploads);
+            var attempt = await first.CalculateOrderAsync(interrupted.Token);
+            if (stopBeforeSend)
+            {
+                Assert.True(interrupted.IsCancellationRequested);
+                Assert.True(queuedBeforeSend);
+                Assert.Equal(0, applies);
+                Assert.Equal(0, uploads);
+            }
+            else
+            {
+                Assert.Null(Assert.IsType<WorkflowReportReviewViewModel>(attempt).Error);
+                Assert.True(attempt!.QueuedForOffice);
+                Assert.Contains("на этом компьютере", first.CalculationExchangeStatus);
+                Assert.Equal(1, applies);
+                Assert.Equal(1, uploads);
+            }
             Assert.True(firstClient.HasCalculationDraft(order.Id));
             submittedParameters = Assert.Single(Assert.IsType<WorkflowOfficeCalculationDraft>(firstClient.ReadCalculationDraft(order.Id)).Entries).Parameters;
         }
@@ -136,8 +160,10 @@ public sealed partial class WorkflowOfficeStorageTests
             Assert.Contains("незавершённый расчёт", resumed.CalculationNotice);
             var now = DateTimeOffset.UtcNow;
             busyOnce = scenario == "сервер временно занят при чтении";
-            await resumed.SynchronizeOfficeOrdersAsync(now, token);
-            if (scenario == "сервер временно занят при чтении")
+            var draftBusy = scenario is "черновик временно занят" or "сохранённый черновик временно занят";
+            using (draftBusy ? firstClient.LockCalculationDraft(order.Id) : null)
+                await resumed.SynchronizeOfficeOrdersAsync(now, token);
+            if (draftBusy || scenario == "сервер временно занят при чтении")
             {
                 Assert.False(busyOnce);
                 Assert.True(restarted.HasCalculationDraft(order.Id));
@@ -167,7 +193,7 @@ public sealed partial class WorkflowOfficeStorageTests
             {
                 Assert.Null(resumed.Error);
                 Assert.Contains("подтверждены", resumed.CalculationExchangeStatus);
-                Assert.Equal(scenario == "ответ потерян" ? 1 : 2, applies);
+                Assert.Equal(stopBeforeSend || savedBeforeDisconnect ? 1 : 2, applies);
                 Assert.False(restarted.HasCalculationDraft(order.Id));
                 Assert.True(submittedParameters.SameInputs(office.Book.Orders.Single().Specifications.Single().Current.Parameters));
             }

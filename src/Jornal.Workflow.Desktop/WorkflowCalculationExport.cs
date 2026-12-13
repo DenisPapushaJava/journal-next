@@ -7,13 +7,6 @@ namespace Jornal.Workflow.Desktop;
 
 internal static class WorkflowCalculationExport
 {
-    internal static async Task<string?> ExportAsync(WorkflowOfficeStorageClient client, Guid order, string folder, CancellationToken token)
-    {
-        using var lease = client.LockCalculationDraft(order);
-        var draft = client.ReadCalculationDraft(order) ?? throw new WorkflowValidationException("Нет сохранённого черновика расчёта.");
-        return await ExportDraftAsync(client, draft, folder, token);
-    }
-
     internal static async Task<string?> ExportDraftAsync(WorkflowOfficeStorageClient client, WorkflowOfficeCalculationDraft draft, string folder, CancellationToken token)
     {
         if (!Directory.Exists(folder)) throw new WorkflowValidationException("Папка обмена расчётами недоступна. Проверьте путь в настройках.");

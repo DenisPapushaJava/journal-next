@@ -179,21 +179,23 @@ internal sealed partial class WorkflowOfficeStorageClient
     }
 
     internal async Task<bool?> HasPendingFilesAsync(Guid project, string? copiesRoot, string? nativePath, CancellationToken token,
-        bool indexedCopy = false)
+        bool indexedCopy = false, WorkflowOfficePendingCopy? detail = null)
     {
         await _files.WaitAsync(token);
         try
         {
             var original = DefaultCopyFolder(project);
             var (folder, _, hasCopy) = ResolveCopyFolder(original, copiesRoot, nativePath);
+            if (detail is not null) detail.Folder = folder;
             if (!hasCopy) return indexedCopy ? null : false;
             using var lease = LockCopy(original);
-            return await CheckPendingFilesAsync(folder, await ReadBaselineAsync(folder, token), token);
+            return await CheckPendingFilesAsync(folder, await ReadBaselineAsync(folder, token), token, detail);
         }
         finally { _files.Release(); }
     }
 
-    private static async Task<bool?> CheckPendingFilesAsync(string folder, Dictionary<string, string> baseline, CancellationToken token)
+    private static async Task<bool?> CheckPendingFilesAsync(string folder, Dictionary<string, string> baseline, CancellationToken token,
+        WorkflowOfficePendingCopy? detail = null)
     {
         var incomplete = false;
         try
@@ -203,14 +205,24 @@ internal sealed partial class WorkflowOfficeStorageClient
                 try
                 {
                     var hash = (await WorkflowOfficeProjectPaths.FingerprintAsync(Child(folder, file), token)).Hash;
-                    if (baseline.GetValueOrDefault(file) != hash) return true;
+                    if (baseline.GetValueOrDefault(file) == hash) continue;
+                    if (detail is null) return true;
+                    detail.ChangedFiles.Add(file);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or WorkflowValidationException)
-                { incomplete = true; }
+                {
+                    incomplete = true;
+                    detail?.UnreadableFiles.Add(file);
+                }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or WorkflowValidationException)
         { incomplete = true; }
+        if (detail is not null)
+        {
+            detail.Incomplete = incomplete;
+            if (detail.ChangedFiles.Count > 0) return true;
+        }
         return incomplete ? null : false;
     }
 

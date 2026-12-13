@@ -4,6 +4,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Jornal.Workflow.Core;
+using Jornal.Workflow.Infrastructure;
 using Jornal.Infrastructure.Diagnostics;
 
 namespace Jornal.Workflow.Desktop;
@@ -120,7 +121,7 @@ public partial class WorkflowOfficePendingWindow : Window
                 try
                 {
                     var remaining = await model.RefreshOfficePendingFilesAsync(checking.Token, orderScope: _scope,
-                        projectIds: checkedProjects).WaitAsync(checking.Token);
+                        projectIds: checkedProjects, includeDetails: !_closeApplication).WaitAsync(checking.Token);
                     if (remaining is not null)
                     {
                         _files = checkedProjects is null ? remaining : _files.Update(checkedProjects, remaining);
@@ -174,9 +175,9 @@ public partial class WorkflowOfficePendingWindow : Window
         var available = _files.Projects.Length;
         var summary = available == 0 ? "" : _scope is not null ? "Выберите проекты этой заявки для отправки в офис." :
             $"Проектов с неотправленными файлами: {available}. Файлы хранятся на этом компьютере.";
-        if (_files.Incomplete)
+        if (_files.Incomplete && (_scope is not null || _files.IndexUnavailable || _files.Details.Length == 0))
             summary = Join(summary, "Некоторые локальные копии недоступны или заняты. Проверьте папки и закройте открытые файлы.");
-        else if (available == 0 && status is null)
+        else if (!_files.Incomplete && available == 0 && status is null)
             summary = "Неотправленных файлов нет.";
         if (available > 0 && _model is { CanPublishOfficeFiles: false } && (_scope is null || _model.IsCurrentOfficeFileScope(_scope)))
             summary = Join(summary, "На сервере выключено удалённое сохранение.");
@@ -204,16 +205,25 @@ public partial class WorkflowOfficePendingWindow : Window
 
     private void RenderProjectChoices()
     {
-        if (_scope is null) return;
         ProjectChecks.Children.Clear();
+        if (_scope is null)
+        {
+            RenderFileDetails();
+            ProjectChoices.IsVisible = ProjectChecks.Children.Count > 0;
+            return;
+        }
         foreach (var project in _scope.Order.ActiveProjects.Where(project => _files.Projects.Contains(project.Id)))
         {
+            var report = WorkflowOfficeProjectPaths.AcceptedReportName(_scope.Order, project.Id);
+            var copy = _files.Details.FirstOrDefault(copy => copy.ProjectId == project.Id);
+            var label = report is not null && copy?.ChangedFiles.Contains(report, StringComparer.OrdinalIgnoreCase) == true
+                ? project.Name + "\n" + RecalculationLabel(report) : project.Name;
             var check = new CheckBox
             {
-                Content = new TextBlock { Text = project.Name, TextWrapping = TextWrapping.Wrap },
+                Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap },
                 IsChecked = _selected.Contains(project.Id)
             };
-            AutomationProperties.SetName(check, project.Name);
+            AutomationProperties.SetName(check, label);
             check.IsCheckedChanged += (_, _) =>
             {
                 if (check.IsChecked == true) _selected.Add(project.Id);
@@ -224,6 +234,40 @@ public partial class WorkflowOfficePendingWindow : Window
         }
         ProjectChoices.IsVisible = ProjectChecks.Children.Count > 0;
     }
+
+    private void RenderFileDetails()
+    {
+        if (_files.Details.Length == 0 || _model is null) return;
+        var projects = _model.OfficePendingProjectInfo(_files.Details.Select(copy => copy.ProjectId).ToHashSet());
+        foreach (var copy in _files.Details)
+        {
+            var folderName = copy.Folder is null ? null : Path.GetFileName(Path.TrimEndingDirectorySeparator(copy.Folder));
+            var known = projects.TryGetValue(copy.ProjectId, out var project);
+            var (label, report) = known ? project : (null, copy.AcceptedReport);
+            var title = label ??
+                (string.IsNullOrWhiteSpace(folderName) || Guid.TryParse(folderName, out _) ? "Локальная копия проекта" : folderName);
+            var row = new StackPanel { Margin = new(0, 0, 0, 10), Spacing = 3 };
+            var heading = new TextBlock { Text = title, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap };
+            if (copy.Folder is not null) ToolTip.SetTip(heading, copy.Folder);
+            row.Children.Add(heading);
+            if (copy.ChangedFiles.Count > 0)
+                row.Children.Add(new TextBlock
+                {
+                    Text = string.Join('\n', copy.ChangedFiles.Select(file => file.Equals(report, StringComparison.OrdinalIgnoreCase) ? RecalculationLabel(file) : file)),
+                    TextWrapping = TextWrapping.Wrap
+                });
+            if (copy.Incomplete)
+            {
+                var warning = copy.UnreadableFiles.Count == 0
+                    ? copy.Problem ?? "Не удалось проверить папку проекта. Проверьте, доступна ли она."
+                    : "Не удалось прочитать эти файлы. Проверьте, открыты ли они.\n" + string.Join('\n', copy.UnreadableFiles);
+                row.Children.Add(new TextBlock { Text = warning, TextWrapping = TextWrapping.Wrap, Classes = { "muted" } });
+            }
+            ProjectChecks.Children.Add(row);
+        }
+    }
+
+    private static string RecalculationLabel(string file) => $"{file} · Нужно пересчитать";
 
     private static string Join(string? first, string second) => string.IsNullOrEmpty(first) ? second :
         string.IsNullOrEmpty(second) ? first : first + "\n" + second;
