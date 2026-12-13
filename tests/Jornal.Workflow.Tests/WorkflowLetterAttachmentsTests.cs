@@ -154,6 +154,7 @@ public sealed class WorkflowLetterAttachmentsTests
             Assert.True(archiveReceipt.Remove("LastWriteUtc"));
             var bytes = await File.ReadAllBytesAsync(original.Path, Token);
             archiveReceipt["Sha256"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+            File.Delete(marker);
             await File.WriteAllTextAsync(marker, receipt.ToJsonString(), Token);
         }
         var stamp = File.GetLastWriteTimeUtc(original.Path);
@@ -227,6 +228,7 @@ public sealed class WorkflowLetterAttachmentsTests
         var marker = Path.Combine(folder, ".workflow-attachments.json");
         var receipt = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(marker, Token))!.AsObject();
         Assert.True(receipt.Remove("Folder"));
+        File.Delete(marker);
         await File.WriteAllTextAsync(marker, receipt.ToJsonString(), Token);
         File.Delete(report.ArchivePath);
         await ProjectFixture.WriteAsync(project, 40000);
