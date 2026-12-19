@@ -75,6 +75,13 @@ internal static partial class WorkflowWordMap
                     expected.Add(prepared.Content);
                     originalPages += prepared.OriginalPages;
 
+                    if (compactSourceTails)
+                    {
+                        // Word can push the empty paragraph onto its own page when the next section starts.
+                        try { TryCompactCardTail((object)result, value => firstScope.Keep(value)); }
+                        catch (Exception ex) when (ex is COMException or RuntimeBinderException)
+                        { /* The merged layout is checked before saving. */ }
+                    }
                     dynamic sections = firstScope.Keep(result.Sections);
                     dynamic spot = EndOfBody(result, firstScope);
                     spot.InsertBreak(Type: 2); // wdSectionBreakNextPage
@@ -110,7 +117,7 @@ internal static partial class WorkflowWordMap
 
         try
         {
-            if (!TryCompactSourceBundleTail(card, value => scope.Keep(value))) return (original, original.Pages, null);
+            if (!TryCompactCardTail(card, value => scope.Keep(value))) return (original, original.Pages, null);
             doc.Repaginate();
             var pages = (int)doc.ComputeStatistics(2);
             if (pages < 1 || pages >= original.Pages) return (original, original.Pages, null);
@@ -268,7 +275,7 @@ internal static partial class WorkflowWordMap
             TryCompactEmptyBundleRange(document, (object)tail, keep);
     }
 
-    internal static bool TryCompactSourceBundleTail(object document, Func<object, dynamic> keep)
+    internal static bool TryCompactCardTail(object document, Func<object, dynamic> keep)
     {
         dynamic doc = document;
         if ((int)doc.ProtectionType != -1 || (bool)doc.TrackRevisions) return false;

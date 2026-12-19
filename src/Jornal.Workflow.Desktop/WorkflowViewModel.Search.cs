@@ -11,7 +11,7 @@ public partial class WorkflowViewModel
     public bool HasSearchQuery => !string.IsNullOrWhiteSpace(Search);
     public string SearchSummary => _readingDatabase || _searchPending ? "Загрузка заявок…" : (_isExactNumberSearch ? "По номеру заявки: " : HasSearchQuery || HasOrderFilters ? "Найдено заявок: " : "Заявок: ") +
         (_store is Infrastructure.IWorkflowQueryStore query && query.HasMore ? $"{Orders.Count} из {Math.Max(Orders.Count, query.TotalCount)}" : Orders.Count.ToString()) + " · " +
-        PeriodCaption;
+        (HasSearchQuery ? "По всем датам" : PeriodCaption);
 
     [RelayCommand] private void ClearSearch()
     {

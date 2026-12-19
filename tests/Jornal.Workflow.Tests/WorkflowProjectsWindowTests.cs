@@ -24,7 +24,7 @@ public sealed class WorkflowProjectsWindowTests
         await creatorProfile.SaveCommand.ExecuteAsync(null); Assert.Null(creatorProfile.Error);
         var a = await f.AddAsync(); await f.AddAsync("Плазма");
         await ProjectFixture.WriteAsync(a); await f.AcceptAsync();
-        var draft = Assert.Single(f.Model.Drafts); f.Model.SelectedDraft = draft; draft.Length = "15"; draft.Coefficient = "1,2";
+        var draft = Assert.Single(f.Model.Drafts); f.Model.SelectedDraft = draft; draft.Length = "12345,6785"; draft.Coefficient = "1,2";
         await f.Model.SaveSpecificationCommand.ExecuteAsync(null); Assert.Null(f.Model.Error);
         var originalId = f.Model.SelectedOrder!.Order.Id;
         foreach (var name in new[] { "ООО «Север»", "ООО «Альфа»" })
@@ -68,6 +68,12 @@ public sealed class WorkflowProjectsWindowTests
             f.Model.Search = orderRow.NumberDate; Assert.Equal(3, f.Model.Orders.Count);
             f.Model.Search = ""; Dispatcher.UIThread.RunJobs();
             var grid = window.FindControl<DataGrid>("WorkflowProjectsGrid")!; Assert.Equal(2, grid.ItemsSource!.Cast<object>().Count());
+            var priced = f.Model.Projects.Single(p => p.Project.Id == a.Id);
+            Assert.Equal(1_481_487.42m, priced.Saved!.Calculation.TotalCost);
+            var price = Assert.Single(grid.GetVisualDescendants().OfType<TextBlock>(),
+                t => ReferenceEquals(t.DataContext, priced) && t.Text == priced.Total);
+            Assert.DoesNotContain(price.TextLayout.TextLines, line => line.HasCollapsed);
+            Assert.Equal(Avalonia.Media.TextAlignment.Right, price.TextAlignment);
             foreach (var button in grid.GetVisualDescendants().OfType<Button>().Where(b => b.DataContext is WorkflowProjectRow))
                 InWindow(button, window);
             f.Model.AddProjectCommand.Execute(null); f.Model.PlanThickness = "2";

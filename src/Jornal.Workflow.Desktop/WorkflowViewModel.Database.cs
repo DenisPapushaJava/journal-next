@@ -302,7 +302,7 @@ public partial class WorkflowViewModel
     private void ConfigureDatabaseQuery()
     {
         if (_store is not IWorkflowQueryStore store) return;
-        DateTimeOffset? from = FilterDate is { } day ? new DateTimeOffset(DateTime.SpecifyKind(day, DateTimeKind.Local)) : null;
+        DateTimeOffset? from = ListedPeriodStart is { } day ? new DateTimeOffset(DateTime.SpecifyKind(day, DateTimeKind.Local)) : null;
         DateTimeOffset? until = PeriodUntil is { } date ? new DateTimeOffset(DateTime.SpecifyKind(date, DateTimeKind.Local)) : null;
         var retain = _cards.Where(p => p.Value.HasEdits || p.Value.Result.Length > 0 || p.Value.TaskEdit is not null).Select(p => p.Key)
             .Concat(_openOrderId is { } id ? new[] { id } : []).Distinct().ToArray();
@@ -319,13 +319,13 @@ public partial class WorkflowViewModel
     {
         if (_store is not IWorkflowQueryStore) return;
         _orderQueryFailed = false;
-        CancelDatabaseSearch(); ConfigureDatabaseQuery(); NotifyDatabase(); _databaseSearch = new(); _searchPending = true;
+        CancelDatabaseSearch(); ConfigureDatabaseQuery(); _databaseSearch = new(); _searchPending = true; NotifyDatabase();
         _ = SearchDatabaseAsync(_databaseSearch.Token, _searchGeneration, false);
     }
     public async Task SearchDatabaseNowAsync()
     {
         if (_store is not IWorkflowQueryStore) return;
-        CancelDatabaseSearch(); ConfigureDatabaseQuery(); NotifyDatabase(); _databaseSearch = new(); _searchPending = true;
+        CancelDatabaseSearch(); ConfigureDatabaseQuery(); _databaseSearch = new(); _searchPending = true; NotifyDatabase();
         await SearchDatabaseAsync(_databaseSearch.Token, _searchGeneration, true);
     }
     private async Task SearchDatabaseAsync(CancellationToken token, long generation, bool immediate)

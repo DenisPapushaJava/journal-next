@@ -116,7 +116,7 @@ public sealed class WorkflowProjectRow(CuttingProject project, int itemNumber, s
     public string InclusionHint => IsLegacyCalculation ? "Ранее сохранённый расчёт без проекта" : $"Учитывать позицию {ItemNumber} в сумме, письме и комплектности заявки. Отметка общая для её вариантов.";
     public string State => IsDeleted ? "В корзине · файлы сохранены" : Project.Rename is not null ? "Изменение не завершено · откройте параметры" :
         !Included ? "Исключён из состава заявки" : HasLocalChanges ? "Изменения не сохранены" : Saved is null ? "Нет спецификации" : IsCurrent ? "Рассчитан" : "Другой вариант · вне итога";
-    public string Total => Saved is null ? "—" : SpecificationDraft.Money(Saved.Calculation.TotalCost) + " ₽";
+    public string Total => Saved is null ? "—" : SpecificationDraft.Money(Saved.Calculation.TotalCost);
     public string ChamferMark => Saved?.Parameters.HasChamfer == true ? "✓" : "";
     public bool CanChangePlannedBending => HasProjectActions && !IsDeleted && Saved is null && Project.Rename is null && Project.NativePath is not null;
     public string PlannedBendingAction => Project.HasPlannedBending ? "Снять отметку гибки" : "Отметить гибку";

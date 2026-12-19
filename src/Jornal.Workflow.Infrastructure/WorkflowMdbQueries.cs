@@ -35,10 +35,18 @@ public static class WorkflowMdbQueries
             foreach (var term in words)
             {
                 var parts = new List<string>();
-                string Contains(string field, bool number = false)
+                var upperTerm = term.ToUpperInvariant();
+                string Contains(string field, string? value = null)
                 {
-                    Param(WorkflowMdbType.Memo, number ? term.Replace(',', '.').ToUpperInvariant() : term.ToUpperInvariant());
-                    return "InStr(1,UCase(" + (number ? $"Replace(CStr({field}),',','.')" : field) + "),?,0)>0";
+                    Param(WorkflowMdbType.Memo, value ?? upperTerm);
+                    return $"InStr(1,UCase({field}),?,0)>0";
+                }
+                string ContainsThickness(string field)
+                {
+                    // Str uses a period in Jet. Ensure a leading zero for submillimeter thicknesses.
+                    var number = $"LTrim(Str({field}))";
+                    var thickness = $"(IIf(Left({number},1)='.', '0' & {number}, {number}) & ' мм')";
+                    return Contains(thickness, upperTerm.Replace(',', '.'));
                 }
                 foreach (var field in new[] { "o.[reference_number]", "o.[blcb]" }) parts.Add(Contains(field));
                 parts.Add(Contains("('Заявка ' & o.[reference_number])"));
@@ -51,11 +59,11 @@ public static class WorkflowMdbQueries
                 foreach (var field in new[] { "manager_id", "technologist_id", "created_by" })
                     parts.Add($"EXISTS (SELECT * FROM [employees] e WHERE e.[id]=o.[{field}] AND " + Contains("e.[display_name]") + ")");
                 parts.Add("EXISTS (SELECT * FROM [cutting_projects] p WHERE p.[order_id]=o.[id] AND p.[deleted_at] IS NULL AND (" +
-                    Contains("p.[project_name]") + " OR " + Contains("(CStr(p.[thickness_mm]) & ' мм')", true) + " OR EXISTS (SELECT * FROM [machines] m WHERE m.[id]=p.[machine_id] AND " + Contains("m.[display_name]") + ")))");
+                    Contains("p.[project_name]") + " OR " + ContainsThickness("p.[thickness_mm]") + " OR EXISTS (SELECT * FROM [machines] m WHERE m.[id]=p.[machine_id] AND " + Contains("m.[display_name]") + ")))");
                 var specFields = new[] { "document_number", "material", "material_group", "blank_size", "machine_name" }.Select(f => Contains($"s.[{f}]")).ToList();
                 Param(WorkflowMdbType.Memo, term);
                 specFields.Add("InStr(1,s.[comment],?,1)>0");
-                specFields.Add(Contains("(CStr(s.[thickness_mm]) & ' мм')", true));
+                specFields.Add(ContainsThickness("s.[thickness_mm]"));
                 specFields.Add(Contains("Format(s.[document_date],'dd.mm.yyyy')"));
                 specFields.Add("EXISTS (SELECT * FROM [accepted_reports] r WHERE r.[specification_id]=s.[id] AND " + Contains("r.[file_name]") + ")");
                 specFields.Add("EXISTS (SELECT * FROM [machines] m WHERE m.[id]=s.[machine_id] AND " + Contains("m.[display_name]") + ")");

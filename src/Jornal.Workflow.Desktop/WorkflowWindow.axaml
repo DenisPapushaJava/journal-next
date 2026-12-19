@@ -188,7 +188,7 @@
         </Grid>
         </Grid>
         <Grid Grid.Row="3" RowDefinitions="Auto,8,Auto,8,*" IsVisible="{Binding !ShowOfflineJournal}">
-        <Grid ColumnDefinitions="96,8,*,8,96">
+        <Grid ColumnDefinitions="96,8,*,8,96" IsEnabled="{Binding !HasSearchQuery}">
           <RadioButton x:Name="WorkflowToday" Classes="filter" Content="Сегодня" GroupName="WorkflowPeriod"
                        Height="32" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
                        IsChecked="{Binding IsTodaySelected, Mode=TwoWay}" Command="{Binding TodayCommand}" />
@@ -200,7 +200,7 @@
         </Grid>
         <TextBox x:Name="WorkflowSearchInput" Grid.Row="2" Text="{Binding Search, Mode=TwoWay}"
                  PlaceholderText="Поиск по заявкам" KeyDown="OnSearchKeyDown" AutomationProperties.Name="Поиск заявок и спецификаций"
-                 ToolTip.Tip="По части номера, спецификации, заказчика, менеджера, БЛЦБ, проекта или материала. Поиск действует в выбранном периоде вместе с фильтрами.">
+                 ToolTip.Tip="По номеру, заказчику, БЛЦБ, проекту или спецификации. Поиск по всем датам с учётом фильтров. Очистите строку, чтобы вернуться к выбранному периоду.">
           <TextBox.InnerLeftContent>
             <Path Data="M10,3 A7,7 0 1 0 10,17 A7,7 0 1 0 10,3 M15,15 L21,21" Width="16" Height="16"
                   Stretch="Uniform" Stroke="{DynamicResource JournalMuted}" StrokeThickness="2" Margin="10,0,2,0" IsHitTestVisible="False" />
@@ -236,7 +236,7 @@
                     </StackPanel>
                     <CheckBox x:Name="WorkflowOrdersWithBending" Content="С гибкой" IsChecked="{Binding OrdersWithBending, Mode=TwoWay}" />
                     <CheckBox x:Name="WorkflowOrdersWithChamfer" Content="С фаской" IsChecked="{Binding OrdersWithChamfer, Mode=TwoWay}" />
-                    <TextBlock Text="По включённым проектам. Все выбранные условия действуют вместе с датой и поиском."
+                    <TextBlock Text="Гибка и фаска учитываются по включённым проектам."
                                Classes="muted" FontSize="12" TextWrapping="Wrap" />
                     <Button x:Name="WorkflowClearQuickFilters" Content="Сбросить" Command="{Binding ClearQuickOrderFiltersCommand}"
                             IsEnabled="{Binding HasOrderFilters}" HorizontalAlignment="Left" Classes="command"
@@ -541,10 +541,11 @@
                                  FontSize="14" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip.Tip="{Binding BendingHint}" AutomationProperties.Name="{Binding BendingHint}" />
                     </DataTemplate>
                   </DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
-                  <DataGridTemplateColumn Header="Резка" Width="72" SortMemberPath="Total"><DataGridTemplateColumn.CellTemplate>
+                  <DataGridTemplateColumn Header="Резка, ₽" Width="Auto" MinWidth="84" MaxWidth="120"
+                                          SortMemberPath="Total" ui:TableCellPresentation.IsNumeric="True"><DataGridTemplateColumn.CellTemplate>
                     <DataTemplate x:DataType="vm:WorkflowProjectRow">
                       <TextBlock Text="{Binding Total}" Classes="tabular workflowProjectInfo" Classes.excluded="{Binding IsExcluded}"
-                                 Margin="4,8" VerticalAlignment="Center" HorizontalAlignment="Stretch" TextAlignment="Right"
+                                 Margin="0,8" VerticalAlignment="Center" HorizontalAlignment="Stretch" TextAlignment="Right"
                                  TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Total}" />
                     </DataTemplate>
                   </DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>

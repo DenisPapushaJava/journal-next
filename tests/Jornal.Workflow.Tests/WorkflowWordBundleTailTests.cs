@@ -46,7 +46,7 @@ public sealed class WorkflowWordBundleTailTests
         var doc = new SourceDocument(new(100, new(new(tail))), new(new(new(anchor))),
             new(new(new(tableEnd))), tail, protection, trackRevisions);
 #pragma warning disable CA1416 // Test doubles, no native Word calls.
-        Assert.Equal(expected, WorkflowWordMap.TryCompactSourceBundleTail(doc, value => value));
+        Assert.Equal(expected, WorkflowWordMap.TryCompactCardTail(doc, value => value));
 #pragma warning restore CA1416
         Assert.Equal(text, tail.Text);
         Assert.Equal(expected ? 1f : 12f, format.LineSpacing);
