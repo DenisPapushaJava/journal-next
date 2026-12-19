@@ -157,6 +157,7 @@ public sealed class WorkflowMdbTests
         const string search = "Ст3 O'Reilly_*%";
         var plan = WorkflowMdbQueries.Build(new(At, At.AddDays(1), search, 20, At, 12));
         Assert.DoesNotContain("O'Reilly", plan.SelectIds); Assert.DoesNotContain("Ст3", plan.SelectIds);
+        Assert.DoesNotContain("Replace(", plan.SelectIds, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(plan.SelectIds.Count(c => c == '?'), plan.Parameters.Length);
         Assert.Equal(plan.Count.Count(c => c == '?'), plan.CountParameters.Length);
         Assert.Contains(plan.Parameters, p => Equals(p.Value, "O'REILLY_*%")); Assert.Contains("TOP 21", plan.SelectIds);
@@ -164,6 +165,16 @@ public sealed class WorkflowMdbTests
         Assert.DoesNotContain("ORDER BY", plan.Count);
         Assert.Throws<WorkflowValidationException>(() => WorkflowMdbQueries.Build(new(Limit: 10000)));
         Assert.Throws<WorkflowValidationException>(() => WorkflowMdbQueries.Build(new(Search: "1 2 3 4 5 6 7 8 9")));
+    }
+    [Theory]
+    [InlineData("2.5", "2,5")]
+    [InlineData("2,5", "2.5")]
+    public void SearchBindsTheAlternateDecimalSeparatorOnlyForThickness(string search, string alternate)
+    {
+        var plan = WorkflowMdbQueries.Build(new(Search: search));
+        Assert.Equal(2, plan.Parameters.Count(p => Equals(p.Value, alternate)));
+        Assert.Equal(plan.SelectIds.Count(c => c == '?'), plan.Parameters.Length);
+        Assert.Equal(plan.Count.Count(c => c == '?'), plan.CountParameters.Length);
     }
     [Fact]
     public async Task StoreCachesCatalogAndWritesOnlyTheTargetOrderWithExpectedVersion()

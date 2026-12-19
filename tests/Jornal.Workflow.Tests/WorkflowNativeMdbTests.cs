@@ -70,17 +70,18 @@ public sealed partial class WorkflowNativeMdbTests
             book = await store.WriteOrderAsync(order.Id, order.Version, w => WorkflowProjects.Add(w, order.Id, order.Version, project, actor, at), TestContext.Current.CancellationToken);
             order = book.Orders.Single();
             Assert.True(order.Projects.Single().HasPlannedBending);
-            book = await new WorkflowProjectMaintenance(store).RenameAsync(order.Id, order.Version, project.Id, machine.Id, 8,
+            const decimal calculatedThickness = 2.5m;
+            book = await new WorkflowProjectMaintenance(store).RenameAsync(order.Id, order.Version, project.Id, machine.Id, calculatedThickness,
                 actor, TestContext.Current.CancellationToken);
             order = book.Orders.Single(); var renamed = order.Projects.Single();
-            Assert.Equal(WorkflowProjectNames.Name(machine, 8, at), renamed.Name);
+            Assert.Equal(WorkflowProjectNames.Name(machine, calculatedThickness, at), renamed.Name);
             Assert.Null(renamed.Rename); Assert.True(File.Exists(renamed.NativePath)); Assert.False(Directory.Exists(folder));
             Assert.True(renamed.HasPlannedBending);
             Assert.True(Directory.Exists(Path.Combine(Path.GetDirectoryName(renamed.NativePath!)!, WorkflowBendingFiles.FolderName)));
             var legacyComment = "Первая строка.\r\n" + new string('Я', 230);
-            var parameters = new CuttingParameters(machine.Name, "Ст3", "Базовая", 8, "1500×3000", 1, 12.3456789m, 3, null, null, 1.2m, true, legacyComment)
+            var parameters = new CuttingParameters(machine.Name, "Ст3", "Базовая", calculatedThickness, "1500×3000", 1, 12.3456789m, 3, null, null, 1.2m, true, legacyComment)
             { MachineId = machine.Id, HasChamfer = true };
-            var rate = new CuttingRate(Guid.NewGuid(), machine.Name, "Базовая", 8, 111.25m, 1.5m) { MachineId = machine.Id };
+            var rate = new CuttingRate(Guid.NewGuid(), machine.Name, "Базовая", calculatedThickness, 111.25m, 1.5m) { MachineId = machine.Id };
             book = await store.WriteAsync(book.Version, w => WorkflowChanges.SetRate(w, rate), TestContext.Current.CancellationToken);
             var legacyToken = TestContext.Current.CancellationToken;
             var currentBeforeCalculation = await client.SendAsync(new(1, WorkflowAccessOperation.ReadOrders, path, created.DatabaseId,
@@ -225,7 +226,7 @@ public sealed partial class WorkflowNativeMdbTests
             await store.RecordShopHandoffAsync(unmarked.Id, unmarked.Version, actor, at.AddMinutes(1), TestContext.Current.CancellationToken);
             book = await new WorkflowMdbStore(path, client, created.DatabaseId).ReadAsync(TestContext.Current.CancellationToken);
             Assert.True(book.Orders.Single().HasCurrentShopHandoff); order = book.Orders.Single();
-            var secondName = WorkflowProjectNames.Name(machine, 8, at.AddSeconds(1)); var secondFolder = Path.Combine(directory, secondName);
+            var secondName = WorkflowProjectNames.Name(machine, calculatedThickness, at.AddSeconds(1)); var secondFolder = Path.Combine(directory, secondName);
             Directory.CreateDirectory(secondFolder); var secondNative = Path.Combine(secondFolder, secondName + WorkflowProjectNames.Extension(machine));
             await File.WriteAllBytesAsync(secondNative, [], TestContext.Current.CancellationToken);
             var second = renamed with { Id = Guid.NewGuid(), Variant = 2, Name = secondName, NativePath = secondNative, CreatedAt = at.AddSeconds(1) };
@@ -237,7 +238,7 @@ public sealed partial class WorkflowNativeMdbTests
             book = await store.WriteOrderAsync(order.Id, order.Version, w => WorkflowProjects.Select(w, order.Id, order.Version, second.Id, actor, at), TestContext.Current.CancellationToken);
             order = book.Orders.Single(); Assert.Equal(second.Id, order.Items.Single().CurrentProjectId);
             Assert.Equal(second.Id, Assert.Single(order.ActiveSpecifications).Id);
-            store.Query = new(Search: "Заказчик Ст3"); book = await store.ReadAsync(TestContext.Current.CancellationToken); Assert.Single(book.Orders);
+            store.Query = new(Search: "заКАЗЧИК СТ3"); book = await store.ReadAsync(TestContext.Current.CancellationToken); Assert.Single(book.Orders);
             // Exercise actual Jet EXISTS/correlations, not the managed MemoryMdb filter.
             async Task CheckFilter(WorkflowOrderFilter filter, int expected, string search = "")
             {
@@ -246,6 +247,8 @@ public sealed partial class WorkflowNativeMdbTests
                 Assert.Equal(expected, response.TotalCount); Assert.Equal(expected, response.PageIds!.Length);
             }
             await CheckFilter(new(actor, WorkflowWorkFilter.InWork, true, true), 1);
+            await CheckFilter(new(), 1, "2,5 мм");
+            await CheckFilter(new(), 1, "2.5 мм");
             await CheckFilter(new(Guid.NewGuid()), 0);
             await CheckFilter(new(Work: WorkflowWorkFilter.NotSent), 0);
             var outsideDay = order.CreatedAt.AddDays(1);

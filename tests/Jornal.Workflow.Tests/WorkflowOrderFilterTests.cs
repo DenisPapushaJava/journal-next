@@ -97,7 +97,7 @@ public sealed class WorkflowOrderFilterTests
     }
 
     [AvaloniaFact]
-    public async Task LocalFiltersCombineWithDateAndSearchAndNeverDiscardOrSaveTheOpenDraft()
+    public async Task LocalFiltersApplyToDayAndGlobalSearchAndPreserveTheOpenDraft()
     {
         using var f = new ProjectFixture(); await f.InitializeAsync(); var project = await f.AddAsync();
         await ProjectFixture.WriteAsync(project); var review = await f.ReviewAsync(); review.Selected!.Draft!.HasBending = true;
@@ -106,7 +106,9 @@ public sealed class WorkflowOrderFilterTests
         var bytes = await File.ReadAllBytesAsync(f.Store.FilePath, Token); var draft = f.Model.SelectedDraft!; draft.Comment = "Черновик";
         f.Model.OnlyMyOrders = true; f.Model.OrdersWithBending = true; Assert.Single(f.Model.Orders);
         f.Model.Search = "Пример"; Assert.Equal(date, f.Model.FilterDate); Assert.Single(f.Model.Orders);
-        f.Model.FilterDate = DateTime.Today.AddDays(1); Assert.Empty(f.Model.Orders); Assert.True(f.Model.IsCardOutsideFilter);
+        f.Model.FilterDate = DateTime.Today.AddDays(1); Assert.Single(f.Model.Orders); Assert.False(f.Model.IsCardOutsideFilter);
+        f.Model.ClearSearchCommand.Execute(null); Assert.Empty(f.Model.Orders); Assert.True(f.Model.IsCardOutsideFilter);
+        f.Model.Search = "Пример"; Assert.Single(f.Model.Orders);
         f.Model.AllDatesCommand.Execute(null); Assert.True(f.Model.OnlyMyOrders); Assert.True(f.Model.OrdersWithBending); Assert.Single(f.Model.Orders);
         f.Model.OrdersWithChamfer = true; Assert.Empty(f.Model.Orders); Assert.True(f.Model.IsCardVisible); Assert.Same(draft, f.Model.SelectedDraft);
         f.Model.ClearQuickOrderFiltersCommand.Execute(null); Assert.Equal("Пример", f.Model.Search); Assert.Null(f.Model.FilterDate);

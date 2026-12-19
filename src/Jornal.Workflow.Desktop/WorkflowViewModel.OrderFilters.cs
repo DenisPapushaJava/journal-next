@@ -22,8 +22,8 @@ public partial class WorkflowViewModel
         (OrdersWithBending ? 1 : 0) + (OrdersWithChamfer ? 1 : 0);
     public bool HasOrderFilters => ActiveOrderFilterCount > 0;
     public string OrderFilterCaption => HasOrderFilters ? "Фильтры · " + ActiveOrderFilterCount : "Фильтры";
-    public string OrderFilterHint => (HasOrderFilters ? string.Join(" · ", ActiveOrderFilterNames()) : "Все заявки выбранного периода") +
-        "\nУсловия применяются вместе с датой и поиском.";
+    public string OrderFilterHint => (HasOrderFilters ? string.Join(" · ", ActiveOrderFilterNames()) : "Фильтры заявок") +
+        "\nФильтры действуют и при поиске.";
     private WorkflowOrderFilter CurrentOrderFilter => new(OnlyMyOrders ? CurrentEmployee?.Id ?? Guid.Empty : null,
         (WorkflowWorkFilter)WorkFilterIndex, OrdersWithBending, OrdersWithChamfer);
 
