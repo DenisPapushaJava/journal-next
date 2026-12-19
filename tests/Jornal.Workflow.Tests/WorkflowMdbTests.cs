@@ -167,12 +167,18 @@ public sealed class WorkflowMdbTests
         Assert.Throws<WorkflowValidationException>(() => WorkflowMdbQueries.Build(new(Search: "1 2 3 4 5 6 7 8 9")));
     }
     [Theory]
-    [InlineData("2.5", "2,5")]
-    [InlineData("2,5", "2.5")]
-    public void SearchBindsTheAlternateDecimalSeparatorOnlyForThickness(string search, string alternate)
+    [InlineData("2.5")]
+    [InlineData("2,5")]
+    public void SearchUsesInvariantDecimalsForThickness(string search)
     {
         var plan = WorkflowMdbQueries.Build(new(Search: search));
-        Assert.Equal(2, plan.Parameters.Count(p => Equals(p.Value, alternate)));
+        foreach (var field in new[] { "p", "s" })
+        {
+            var thickness = "Str(" + field + ".[thickness_mm])";
+            var offset = plan.SelectIds.IndexOf(thickness, StringComparison.Ordinal);
+            Assert.True(offset >= 0);
+            Assert.Equal("2.5", plan.Parameters[plan.SelectIds[..offset].Count(c => c == '?')].Value);
+        }
         Assert.Equal(plan.SelectIds.Count(c => c == '?'), plan.Parameters.Length);
         Assert.Equal(plan.Count.Count(c => c == '?'), plan.CountParameters.Length);
     }

@@ -36,7 +36,6 @@ public static class WorkflowMdbQueries
             {
                 var parts = new List<string>();
                 var upperTerm = term.ToUpperInvariant();
-                var alternateThicknessTerm = upperTerm.Contains(',') ? upperTerm.Replace(',', '.') : upperTerm.Replace('.', ',');
                 string Contains(string field, string? value = null)
                 {
                     Param(WorkflowMdbType.Memo, value ?? upperTerm);
@@ -44,10 +43,10 @@ public static class WorkflowMdbQueries
                 }
                 string ContainsThickness(string field)
                 {
-                    // Jet's CStr uses the local decimal separator. Bind both spellings when needed.
-                    var thickness = $"(CStr({field}) & ' мм')";
-                    var match = Contains(thickness);
-                    return alternateThicknessTerm == upperTerm ? match : $"({match} OR {Contains(thickness, alternateThicknessTerm)})";
+                    // Str uses a period in Jet. Ensure a leading zero for submillimeter thicknesses.
+                    var number = $"LTrim(Str({field}))";
+                    var thickness = $"(IIf(Left({number},1)='.', '0' & {number}, {number}) & ' мм')";
+                    return Contains(thickness, upperTerm.Replace(',', '.'));
                 }
                 foreach (var field in new[] { "o.[reference_number]", "o.[blcb]" }) parts.Add(Contains(field));
                 parts.Add(Contains("('Заявка ' & o.[reference_number])"));
