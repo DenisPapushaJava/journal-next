@@ -7,7 +7,7 @@ public sealed record WorkflowMdbQueryPlan(string SelectIds, string Count, (Workf
 
 public static class WorkflowMdbQueries
 {
-    public static WorkflowMdbQueryPlan Build(WorkflowReadQuery query, bool trash = false)
+    public static WorkflowMdbQueryPlan Build(WorkflowReadQuery query, bool trash = false, int schemaVersion = WorkflowMdbSchema.Version)
     {
         if (query.Limit is < 1 or > 200 || query.Search.Length > 512) throw new WorkflowValidationException("Проверьте размер страницы или длину поиска.");
         var terms = new WorkflowSearchQuery(query.Search); var words = query.Search.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries); if (words.Length > 8) throw new WorkflowValidationException("Для поиска в MDB используйте до 8 слов.");
@@ -25,8 +25,8 @@ public static class WorkflowMdbQueries
             if (filter.Work != WorkflowWorkFilter.All)
                 where.Add((filter.Work == WorkflowWorkFilter.NotSent ? "NOT " : "") +
                     "EXISTS (SELECT * FROM [order_shop_handoffs] h WHERE h.[id]=o.[id])");
-            if (filter.WithBending) where.Add(HasOperation("has_bending"));
-            if (filter.WithChamfer) where.Add(HasOperation("has_chamfer"));
+            if (filter.WithBending) where.Add(HasOperation("has_bending", schemaVersion));
+            if (filter.WithChamfer) where.Add(HasOperation("has_chamfer", schemaVersion));
         }
         if (terms.OrderReference is { } exact)
         { where.Add("o.[reference_number]=?"); Param(WorkflowMdbType.Text, exact); }
@@ -82,10 +82,15 @@ public static class WorkflowMdbQueries
     }
 
     // Same active-specification rule as WorkflowOrder.ActiveSpecifications. EXISTS avoids duplicate orders.
-    private static string HasOperation(string column) =>
-        $"EXISTS (SELECT * FROM [specifications] fs WHERE fs.[order_id]=o.[id] AND fs.[{column}]<>0 AND (" +
-        "NOT EXISTS (SELECT * FROM [cutting_projects] fp WHERE fp.[id]=fs.[id]) OR (" +
-        "EXISTS (SELECT * FROM [cutting_projects] fp WHERE fp.[id]=fs.[id] AND fp.[deleted_at] IS NULL) AND " +
-        "EXISTS (SELECT * FROM [order_item_selections] sel WHERE sel.[order_id]=o.[id] AND sel.[project_id]=fs.[id] AND " +
-        "EXISTS (SELECT * FROM [order_items] fi WHERE fi.[id]=sel.[id] AND fi.[is_included]<>0)))))";
+    private static string HasOperation(string column, int schemaVersion)
+    {
+        const string legacy = "EXISTS (SELECT * FROM [order_item_selections] sel WHERE sel.[order_id]=o.[id] AND sel.[project_id]=fs.[id] AND " +
+            "EXISTS (SELECT * FROM [order_items] fi WHERE fi.[id]=sel.[id] AND fi.[is_included]<>0))";
+        var included = schemaVersion >= WorkflowMdbSchema.ProjectInclusionVersion
+            ? $"(fp.[project_inclusion]={(int)ProjectInclusion.Included} OR ((fp.[project_inclusion] IS NULL OR fp.[project_inclusion]=0) AND {legacy}))"
+            : legacy;
+        return $"EXISTS (SELECT * FROM [specifications] fs WHERE fs.[order_id]=o.[id] AND fs.[{column}]<>0 AND (" +
+            "NOT EXISTS (SELECT * FROM [cutting_projects] fp WHERE fp.[id]=fs.[id]) OR " +
+            $"EXISTS (SELECT * FROM [cutting_projects] fp WHERE fp.[id]=fs.[id] AND fp.[deleted_at] IS NULL AND {included})))";
+    }
 }

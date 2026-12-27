@@ -5,7 +5,7 @@ namespace Jornal.Workflow.Desktop;
 public partial class WorkflowViewModel
 {
     private sealed record PlanState(bool IsOpen, Guid? MachineId, string Thickness,
-        Guid? RedoItem, CuttingProject? Prepared, bool HasBending = false);
+        Guid? RedoItem, CuttingProject? Prepared, bool HasBending = false, bool HasChamfer = false);
     private sealed record CardState(long Version, bool HasEdits, SpecificationDraft[] Drafts, Guid? SelectedDraftId,
         Guid? SelectedProjectId, string? ManagerEdit, string? CustomerEdit, Guid? TechnologistId, string? Blcb,
         string Result, bool ResultExpanded, bool ResultStale, PlanState Plan, bool LetterOnly = false, int TabIndex = 0,
@@ -30,7 +30,7 @@ public partial class WorkflowViewModel
         _cards[order.Id] = new(CardVersion, HasCurrentCardEdits, Drafts.ToArray(), SelectedDraft?.Id,
             SelectedProject?.Project.Id, HasManagerEdit ? ManagerName : null, HasCustomerEdit ? OrderCustomerName : null, Technologist?.Id, Blcb,
             ResultText, IsResultExpanded, ResultIsStale, new(IsPlanning, PlanMachine?.Id,
-                PlanThickness, _redoItem, _preparedProject, PlanHasBending), TabIndex: OrderTabIndex, SourceOrder: order, GeneratedResult: _generatedResultText,
+                PlanThickness, _redoItem, _preparedProject, PlanHasBending, PlanHasChamfer), TabIndex: OrderTabIndex, SourceOrder: order, GeneratedResult: _generatedResultText,
             TaskEdit: _cuttingTaskEdit);
     }
     private void SwitchCard(WorkflowOrder order)
@@ -54,6 +54,7 @@ public partial class WorkflowViewModel
             PlanMachine = _workspace.Machines.SingleOrDefault(m => m.Id == state.Plan.MachineId);
             PlanThickness = state.Plan.Thickness;
             PlanHasBending = state.Plan.HasBending;
+            PlanHasChamfer = state.Plan.HasChamfer;
             _redoItem = state.Plan.RedoItem; _preparedProject = state.Plan.Prepared; IsPlanning = state.Plan.IsOpen;
             _loadedOrderVersion = state.Version;
         }
@@ -62,7 +63,8 @@ public partial class WorkflowViewModel
         _generatedResultText = state.GeneratedResult;
         ResultText = state.Result; IsResultExpanded = state.ResultExpanded;
         OrderTabIndex = state.LetterOnly ? (state.ResultExpanded ? 1 : 0) : Math.Clamp(state.TabIndex, 0, 1);
-        ResultIsStale = !string.IsNullOrWhiteSpace(state.Result) && (state.ResultStale || state.Version != order.Version);
+        ResultIsStale = !string.IsNullOrWhiteSpace(state.Result) &&
+            (state.ResultStale || state.Version != order.Version && !SameLetterInputs(state.SourceOrder, order));
         _cuttingTaskEdit = state.TaskEdit;
         OnPropertyChanged(nameof(CanEditPlan)); OnPropertyChanged(nameof(PlanTitle));
         if (state.HasEdits && state.Version != order.Version)

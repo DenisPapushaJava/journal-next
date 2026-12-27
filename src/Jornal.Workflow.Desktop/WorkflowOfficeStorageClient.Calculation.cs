@@ -21,7 +21,7 @@ internal sealed class WorkflowOfficeProjectNotStartedException(string message) :
 
 internal sealed partial class WorkflowOfficeStorageClient
 {
-    private sealed record OfficeCapabilities(bool GuardedCalculation, bool PlannedBending, bool ShopPublicationJournal = false);
+    private sealed record OfficeCapabilities(bool GuardedCalculation, bool PlannedBending, bool ShopPublicationJournal = false, bool PlannedChamfer = false);
     private volatile OfficeCapabilities? _capabilities;
     private WorkflowOfficeReportComparison? _authorizedReport;
 
@@ -29,14 +29,16 @@ internal sealed partial class WorkflowOfficeStorageClient
         CancellationToken token, Action? beforeSend = null)
     {
         if (preparation.HasPlannedBending) await RequirePlannedBendingSupportAsync(token);
-        else await RequireCalculationSupportAsync(token);
+        else if (!preparation.HasPlannedChamfer) await RequireCalculationSupportAsync(token);
+        if (preparation.HasPlannedChamfer) await RequirePlannedChamferSupportAsync(token);
         using var request = Request(HttpMethod.Post, $"api/v1/storage/orders/{orderId:D}/projects/prepare");
         request.Content = JsonContent.Create(preparation, options: JsonOptions);
         beforeSend?.Invoke();
         var project = await SendProjectJsonAsync<CuttingProject>(request, token);
         if (project.Id != preparation.ProjectId || project.MachineId != preparation.MachineId ||
+            (preparation.ItemId is { } item && project.ItemId != item) ||
             project.ThicknessMm != preparation.ThicknessMm || project.HasPlannedBending != preparation.HasPlannedBending ||
-            string.IsNullOrWhiteSpace(project.NativePath))
+            project.HasPlannedChamfer != preparation.HasPlannedChamfer || string.IsNullOrWhiteSpace(project.NativePath))
             throw new InvalidDataException("Сервер вернул другую заготовку проекта.");
         return project;
     }
@@ -48,6 +50,12 @@ internal sealed partial class WorkflowOfficeStorageClient
     {
         if (!(await RequireOfficeCapabilitiesAsync(token, refresh: _capabilities is { PlannedBending: false })).PlannedBending)
             throw new WorkflowValidationException("Для отметки гибки до расчёта обновите «Сервер заявок» на рабочем ПК.");
+    }
+
+    internal async Task RequirePlannedChamferSupportAsync(CancellationToken token)
+    {
+        if (!(await RequireOfficeCapabilitiesAsync(token, refresh: _capabilities is { PlannedChamfer: false })).PlannedChamfer)
+            throw new WorkflowValidationException("Для отметки фаски до расчёта обновите «Сервер заявок» на рабочем ПК.");
     }
 
     private async Task<OfficeCapabilities> RequireOfficeCapabilitiesAsync(CancellationToken token, bool refresh = false, bool identifyConnectionLoss = false)
@@ -155,7 +163,7 @@ internal sealed partial class WorkflowOfficeStorageClient
         }
         using var request = Request(HttpMethod.Post, route + "/calculation");
         request.Content = JsonContent.Create(new WorkflowOfficeCalculationPreparation(order.Version, actor, input, bending, beforeFirstCalculation)
-            { SupportsPlannedBending = true }, options: JsonOptions);
+            { SupportsPlannedBending = true, SupportsPlannedChamfer = true }, options: JsonOptions);
         var prepared = await SendProjectJsonAsync<WorkflowOfficePreparedCalculation>(request, token, workingFiles: true);
         if (input is not null && (string.IsNullOrEmpty(prepared.SourcePath) || prepared.Report?.Sha256 != input.Sha256))
             throw new InvalidDataException("Сервер вернул другой снимок спецификации.");

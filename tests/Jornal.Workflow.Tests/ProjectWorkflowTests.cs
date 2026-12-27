@@ -142,6 +142,71 @@ public sealed class ProjectWorkflowTests
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(false, false)]
+    public async Task PlannedChamferCanChangeBeforeDuringAndAfterFirstCalculation(bool changeBefore, bool changeInReview)
+    {
+        using var f = new ProjectFixture(); await f.InitializeAsync();
+        f.Model.AddProjectCommand.Execute(null);
+        f.Model.PlanThickness = "6";
+        f.Model.PlanHasChamfer = true;
+        await f.Model.CreateProjectCommand.ExecuteAsync(null);
+        Assert.Null(f.Model.Error);
+        var project = Assert.Single(f.Model.Projects).Project;
+        await f.Model.ReloadCommand.ExecuteAsync(null);
+        var row = Assert.Single(f.Model.Projects);
+        Assert.True(row.Project.HasPlannedChamfer);
+        Assert.Equal("✓", row.ChamferMark);
+        Assert.Equal("Снять отметку фаски", row.PlannedChamferAction);
+        Assert.False(Directory.Exists(Path.Combine(Path.GetDirectoryName(project.NativePath!)!, WorkflowBendingFiles.FolderName)));
+
+        if (changeBefore)
+        {
+            await f.Model.SetPlannedProjectChamferAsync(project.Id, false);
+            Assert.Null(f.Model.Error);
+            Assert.Same(row, Assert.Single(f.Model.Projects));
+            Assert.Empty(row.ChamferMark);
+            Assert.Equal("Отметить фаску", row.PlannedChamferAction);
+            await f.Model.SetPlannedProjectChamferAsync(project.Id, true);
+            Assert.Null(f.Model.Error);
+            Assert.Equal("✓", row.ChamferMark);
+            await f.Model.SetPlannedProjectChamferAsync(project.Id, false);
+            Assert.Null(f.Model.Error);
+        }
+
+        await ProjectFixture.WriteAsync(project);
+        if (changeInReview)
+        {
+            var review = await f.ReviewAsync();
+            Assert.True(review.Selected!.Draft!.HasChamfer);
+            review.Selected.Draft.HasChamfer = false;
+            await review.SaveCommand.ExecuteAsync(null);
+            Assert.Null(review.Error);
+        }
+        else
+        {
+            var calculated = Assert.IsType<WorkflowReportReviewViewModel>(
+                await f.Model.CalculateOrderAsync(TestContext.Current.CancellationToken));
+            Assert.Empty(calculated.GuidedCandidates);
+        }
+        var expected = !changeBefore && !changeInReview;
+        row = Assert.Single(f.Model.Projects);
+        Assert.False(row.CanChangePlannedOperations);
+        Assert.False(row.Project.HasPlannedChamfer);
+        Assert.Equal(expected, row.Saved!.Parameters.HasChamfer);
+
+        f.Model.SelectedDraft!.HasChamfer = !expected;
+        await f.Model.SaveSpecificationCommand.ExecuteAsync(null);
+        Assert.Null(f.Model.Error);
+        await ProjectFixture.WriteAsync(project, 20000);
+        var recalculation = await f.ReviewAsync();
+        Assert.Equal(!expected, recalculation.Selected!.Draft!.HasChamfer);
+        f.Model.AddProjectCommand.Execute(null);
+        Assert.False(f.Model.PlanHasChamfer);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
     public async Task PlannedBendingCreatesTheFolderAndCanBeRemovedAtEveryStage(bool removeBeforeCalculation, bool removeInReview)
     {
         using var f = new ProjectFixture();
@@ -190,7 +255,7 @@ public sealed class ProjectWorkflowTests
             var calculated = Assert.IsType<WorkflowReportReviewViewModel>(await f.Model.CalculateOrderAsync(token));
             Assert.Empty(calculated.GuidedCandidates);
         }
-        Assert.False(Assert.Single(f.Model.Projects).CanChangePlannedBending);
+        Assert.False(Assert.Single(f.Model.Projects).CanChangePlannedOperations);
         Assert.False(Assert.Single(f.Model.Projects).Project.HasPlannedBending);
         var bendingSaved = !removeBeforeCalculation && !removeInReview;
         Assert.Equal(bendingSaved, Assert.Single(f.Model.Drafts).Saved!.Parameters.HasBending);
@@ -341,27 +406,6 @@ public sealed class ProjectWorkflowTests
     }
 
     [Fact]
-    public async Task MachineVariantIsSeparateAndOnlyExplicitlySelectedVariantContributesToTotal()
-    {
-        using var f = new ProjectFixture(); await f.InitializeAsync(); var a = await f.AddAsync();
-        await ProjectFixture.WriteAsync(a); await f.AcceptAsync();
-        var b = await f.AddAsync("Плазма", redo: true);
-        Assert.Equal(a.ItemId, b.ItemId); Assert.Equal(2, b.Variant);
-        await f.Model.SelectProjectForTotalCommand.ExecuteAsync(null); Assert.NotNull(f.Model.Error);
-        await ProjectFixture.WriteAsync(b, 20000); await f.AcceptAsync();
-        var order = (await f.Store.ReadAsync(TestContext.Current.CancellationToken)).Orders[0];
-        Assert.Equal(2, order.Specifications.Length); Assert.Single(order.Items); Assert.Equal(1105, order.CuttingTotal);
-        f.Model.SelectedProject = f.Model.Projects.Single(row => row.Project.Id == b.Id);
-        await f.Model.SelectProjectForTotalCommand.ExecuteAsync(null); Assert.Null(f.Model.Error);
-        order = (await f.Store.ReadAsync(TestContext.Current.CancellationToken)).Orders[0]; Assert.Equal(2105, order.CuttingTotal);
-        Assert.Equal(b.Id, order.Items[0].CurrentProjectId); Assert.True(File.Exists(a.NativePath));
-        f.Model.SelectedProject = f.Model.Projects.Single(row => row.Project.Id == a.Id);
-        await f.Model.SelectProjectForTotalCommand.ExecuteAsync(null); f.Model.GenerateResultCommand.Execute(null);
-        Assert.Null(f.Model.Error); Assert.NotEmpty(f.Model.ResultText);
-        Assert.Equal(1105, (await f.Store.ReadAsync(TestContext.Current.CancellationToken)).Orders[0].CuttingTotal);
-    }
-
-    [Fact]
     public async Task SameOrderConflictPreservesPreviewAndUnrelatedOrderChangeDoesNotBlockAcceptance()
     {
         using var f = new ProjectFixture(); await f.InitializeAsync(); var p = await f.AddAsync(); await ProjectFixture.WriteAsync(p);
@@ -384,7 +428,9 @@ public sealed class ProjectWorkflowTests
     {
         using var f = new ProjectFixture(); await f.InitializeAsync(); await f.AddAsync();
         var alternative = await f.AddAsync("Плазма", redo: true);
+        await f.Model.SetProjectIncludedAsync(alternative.Id, true);
         await ProjectFixture.WriteAsync(alternative); await f.AcceptAsync();
+        await f.Model.SetProjectIncludedAsync(alternative.Id, false);
         Assert.Equal("Резка не рассчитана", f.Model.TotalText);
         Assert.Equal("—", Assert.Single(f.Model.Orders).Total);
         var order = (await f.Store.ReadAsync(TestContext.Current.CancellationToken)).Orders[0];

@@ -113,9 +113,7 @@ public partial class WorkflowViewModel
                 static string IncompleteReport(string path) =>
                     $"Часть отчётов недоступна или не распознана: «{Path.GetFileName(path)}». Закройте файл или завершите сохранение в CAM и повторите расчёт.";
                 long totalBytes = 0;
-                foreach (var project in order.ActiveProjects.Where(p => order.Items.Any(i => i.Id == p.ItemId && i.IsIncluded) &&
-                    (order.Items.Any(i => i.CurrentProjectId == p.Id) || !calculation &&
-                    p.Variant == order.ActiveProjects.Where(other => other.ItemId == p.ItemId).Max(other => other.Variant))))
+                foreach (var project in order.IncludedProjects)
                 {
                     token.ThrowIfCancellationRequested();
                     var existing = order.Specifications.SingleOrDefault(s => s.Id == project.Id);
@@ -140,7 +138,8 @@ public partial class WorkflowViewModel
                         if (history.Snapshots.Where(s => s.State is null && s.Draft is not null).OrderByDescending(s => s.CapturedAt).FirstOrDefault()?.Draft is { } pending)
                             localDrafts[project.Id] = new SpecificationDraft { Id = project.Id, Coefficient = pending.Coefficient,
                                 HasBending = pending.HasBending, HasChamfer = pending.HasChamfer, Comment = pending.Comment,
-                                PlannedBendingBaseline = pending.PlannedBendingBaseline };
+                                PlannedBendingBaseline = pending.PlannedBendingBaseline,
+                                PlannedChamferBaseline = pending.PlannedChamferBaseline };
                     }
                     // A shared folder can contain projects with different specification formats.
                     if (!profiles.TryGetValue(project.ImportProfile ?? "", out var folders))

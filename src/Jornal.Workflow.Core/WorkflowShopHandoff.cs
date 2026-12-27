@@ -13,8 +13,8 @@ public sealed record WorkflowShopHandoff(long OrderVersion, Guid ActorId, DateTi
     public static string Hash(WorkflowOrder order) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
     {
         order.ManagerId, order.CustomerId, Blcb = order.Blcb?.Trim(),
-        Items = order.Items.Where(i => i.IsIncluded).OrderBy(i => i.Number).Select(i => new { i.Id, i.CurrentProjectId }).ToArray(),
-        Projects = order.ActiveProjects.Where(p => order.Items.Any(i => i.IsIncluded && i.CurrentProjectId == p.Id)).OrderBy(p => p.Id)
+        Items = order.IncludedProjects.Select(p => new { Id = p.ItemId, CurrentProjectId = p.Id }).ToArray(),
+        Projects = order.IncludedProjects.OrderBy(p => p.Id)
             .Select(p => new { p.Id, p.MachineId, Thickness = Number(p.ThicknessMm), p.Name, p.ImportProfile }).ToArray(),
         Specifications = order.ActiveSpecifications.OrderBy(s => s.Id).Select(s => new
         {
@@ -30,7 +30,7 @@ public sealed record WorkflowShopHandoff(long OrderVersion, Guid ActorId, DateTi
         return Hash(order with
         {
             Items = [item with { IsIncluded = true, CurrentProjectId = projectId }],
-            Projects = [project with { DeletedAt = null, DeletedBy = null }],
+            Projects = [project with { DeletedAt = null, DeletedBy = null, Inclusion = ProjectInclusion.Included }],
             Specifications = order.Specifications.Where(s => s.Id == projectId).ToArray()
         });
     }
@@ -76,7 +76,7 @@ public static partial class WorkflowChanges
         if (!WorkflowCuttingTask.Prepare(order, workspace.Employees, workspace.Customers, workspace.Machines).IsReady)
             throw new WorkflowValidationException("Заявка не готова к передаче в цех. Проверьте состав и сохранённые расчёты.");
         var stamp = new WorkflowShopHandoff(expectedVersion, actor, DateTimeOffset.FromUnixTimeSeconds(at.ToUnixTimeSeconds())) { ContentHash = WorkflowShopHandoff.Hash(order) };
-        var ids = order.ActiveProjects.Where(p => order.Items.Any(i => i.IsIncluded && i.CurrentProjectId == p.Id)).Select(p => p.Id).ToArray();
+        var ids = order.IncludedProjects.Select(p => p.Id).ToArray();
         var next = StampProjects(order, ids, actor, stamp.At);
         if (order.ShopHandoff == stamp && ReferenceEquals(next, order)) return workspace;
         return workspace with { Orders = workspace.Orders.Select(o => o.Id == orderId ? next with { ShopHandoff = stamp } : o).ToArray() };
@@ -86,7 +86,7 @@ public static partial class WorkflowChanges
         var order = workspace.Orders.SingleOrDefault(o => o.Id == orderId);
         if (order?.Version != expectedVersion || order.IsDeleted) throw new WorkflowConflictException();
         if (projectIds is null || projectIds.Length == 0 || projectIds.Length > 512 || projectIds.Distinct().Count() != projectIds.Length ||
-            projectIds.Any(id => !order.ActiveProjects.Any(p => p.Id == id && order.Items.Any(i => i.IsIncluded && i.CurrentProjectId == id)) ||
+            projectIds.Any(id => !order.IncludedProjects.Any(p => p.Id == id) ||
                 !order.Specifications.Any(s => s.Id == id))) throw new WorkflowValidationException("Проверьте состав переданных проектов.");
         if (at == default || !workspace.Employees.Any(e => e.Id == actor && e.CanWork)) throw new WorkflowValidationException("Проверьте автора и дату передачи.");
         var next = StampProjects(order, projectIds, actor, DateTimeOffset.FromUnixTimeSeconds(at.ToUnixTimeSeconds()));

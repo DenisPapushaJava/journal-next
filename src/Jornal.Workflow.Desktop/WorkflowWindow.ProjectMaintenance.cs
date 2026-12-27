@@ -29,15 +29,15 @@ public partial class WorkflowWindow
     private async void OnTogglePlannedBending(object? sender, RoutedEventArgs e)
     {
         e.Handled = true;
-        if (Model is { CanUse: true } model && sender is Control { DataContext: WorkflowProjectRow { CanChangePlannedBending: true } row })
+        if (Model is { CanUse: true } model && sender is Control { DataContext: WorkflowProjectRow { CanChangePlannedOperations: true } row })
             await model.SetPlannedProjectBendingAsync(row.Project.Id, !row.Project.HasPlannedBending);
     }
 
-    private void OnSelectProjectForTotal(object? sender, RoutedEventArgs e)
+    private async void OnTogglePlannedChamfer(object? sender, RoutedEventArgs e)
     {
         e.Handled = true;
-        if (Model is not { CanUse: true } model || sender is not Control { DataContext: WorkflowProjectRow row }) return;
-        model.SelectedProject = row; model.SelectProjectForTotalCommand.Execute(null);
+        if (Model is { CanUse: true } model && sender is Control { DataContext: WorkflowProjectRow { CanChangePlannedOperations: true } row })
+            await model.SetPlannedProjectChamferAsync(row.Project.Id, !row.Project.HasPlannedChamfer);
     }
 
     private async void OnTrashProject(object? sender, RoutedEventArgs e)

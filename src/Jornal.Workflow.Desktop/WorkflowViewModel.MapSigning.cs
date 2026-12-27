@@ -24,7 +24,7 @@ public partial class WorkflowViewModel
         "Укажите и сохраните БЛЦБ заявки" : null;
     public string MapSigningHint => MapSigningBlockReason ?? "Подписать карты включённых проектов: PDF БЛОК/AWJC и DOC HansLaser через Microsoft Word в фоне";
     public bool CanSignMaps => CanUse && !IsCopyingCuttingTask && IsCurrentOrderActive && MapSigningBlockReason is null && CurrentOrder is { } order &&
-        order.Items.Any(i => i.IsIncluded && order.ActiveProjects.Any(p => p.Id == i.CurrentProjectId && p.ImportProfile is "block-html/v1" or "hans-pdf/v1" or "waterjet-awjc/v1"));
+        order.IncludedProjects.Any(p => p.ImportProfile is "block-html/v1" or "hans-pdf/v1" or "waterjet-awjc/v1");
     public bool HasMapSigningResults => MapSigningResults.Count > 0 && IsMapSigningContextCurrent;
     public bool HasMapSigningProblems => HasMapSigningResults && MapSigningResults.Any(r => r.NeedsAttention);
     public string MapSigningSummary => $"Карты: подписано {MapSigningResults.Count(r => r.Status == MapSigningStatus.Signed)}, " +
@@ -75,7 +75,7 @@ public partial class WorkflowViewModel
         if (projectId is { } id && !order.ActiveProjects.Any(p => p.Id == id)) return;
         var source = _store; var snapshot = _workspace;
         var projects = projectId is { } one ? order.ActiveProjects.Where(p => p.Id == one).ToArray() :
-            order.ActiveProjects.Where(p => order.Items.Any(i => i.IsIncluded && i.CurrentProjectId == p.Id)).ToArray();
+            order.IncludedProjects.ToArray();
         async Task Validate(CancellationToken cancellation)
         {
             cancellation.ThrowIfCancellationRequested();

@@ -132,7 +132,7 @@ public static class OfficeServerApplication
             });
             storage.MapPost("/database", (WorkflowAccessRequest request, OfficeWorkspace workspace, HttpContext context, CancellationToken token) =>
                 workspace.ExecuteAsync(request, context.Request.Headers[WorkflowShopPublicationLock.LeaseHeader].FirstOrDefault(), token));
-            storage.MapGet("/capabilities", () => Results.Ok(new { calculation = true, guardedCalculation = true, plannedBending = true, shopTransfer = true, shopPublicationJournal = true }));
+            storage.MapGet("/capabilities", () => Results.Ok(new { calculation = true, guardedCalculation = true, plannedBending = true, plannedChamfer = true, shopTransfer = true, shopPublicationJournal = true }));
             storage.MapPost("/orders/{orderId:guid}/shop-publication", (Guid orderId, long version, Guid owner, HttpContext context, OfficeWorkspace workspace, CancellationToken token) =>
                 workspace.OpenShopPublicationAsync(orderId, version, owner, context, token));
             storage.MapPost("/orders/{orderId:guid}/shop-publication/project", (Guid orderId, ShopPublicationChange change, HttpContext context, OfficeWorkspace workspace, CancellationToken token) =>

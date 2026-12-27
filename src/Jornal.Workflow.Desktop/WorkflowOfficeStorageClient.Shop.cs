@@ -133,10 +133,9 @@ internal sealed partial class WorkflowOfficeStorageClient
                 sources.Clear();
                 calculationReview = null;
                 var pending = new List<WorkflowOfficeShopFile>();
-                foreach (var item in order.Items.Where(i => i.IsIncluded).OrderBy(i => i.Number))
+                foreach (var included in order.IncludedProjects)
                 {
-                    var index = Array.FindIndex(projects, p => p.Id == item.CurrentProjectId && !p.IsDeleted);
-                    if (index < 0) continue;
+                    var index = Array.FindIndex(projects, p => p.Id == included.Id);
                     var project = projects[index];
                     if (project.NativePath is not { } native ||
                         order.Specifications.SingleOrDefault(s => s.Id == project.Id)?.Current is not { } calculation)

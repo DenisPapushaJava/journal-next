@@ -8,7 +8,11 @@ internal static class WorkflowCalculationSnapshots
     internal static SpecificationDraft MergeLocal(WorkflowSpecification? saved, CuttingProject project, SpecificationDraft local)
     {
         var result = saved is null
-            ? new SpecificationDraft { Id = local.Id, PlannedBendingBaseline = project.HasPlannedBending }
+            ? new SpecificationDraft
+            {
+                Id = local.Id, PlannedBendingBaseline = project.HasPlannedBending,
+                PlannedChamferBaseline = project.HasPlannedChamfer
+            }
             : new(saved, project.NativePath);
         var before = local.Saved is null ? new SpecificationDraft() : new(new(local.Id, local.Saved));
         var values = WorkflowReportCandidate.Parts(WorkflowReportCandidate.Values(local));
@@ -18,7 +22,12 @@ internal static class WorkflowCalculationSnapshots
         var previousBending = local.Saved?.Parameters.HasBending ?? local.PlannedBendingBaseline ?? false;
         var currentBending = saved?.Current.Parameters.HasBending ?? project.HasPlannedBending;
         result.HasBending = previousBending == currentBending ? local.HasBending : currentBending;
-        if (local.HasChamfer != before.HasChamfer) result.HasChamfer = local.HasChamfer;
+        if (local.Saved is null)
+        {
+            var currentChamfer = saved?.Current.Parameters.HasChamfer ?? project.HasPlannedChamfer;
+            result.HasChamfer = (local.PlannedChamferBaseline ?? false) == currentChamfer ? local.HasChamfer : currentChamfer;
+        }
+        else if (local.HasChamfer != before.HasChamfer) result.HasChamfer = local.HasChamfer;
         if (local.Comment != before.Comment) result.Comment = local.Comment;
         result.IncomingReport = local.IncomingReport; result.SourcePath = local.SourcePath; result.ImportProfile = local.ImportProfile;
         result.MaterialNeedsReview = local.MaterialNeedsReview; result.MaterialConfirmed = local.MaterialConfirmed;
@@ -53,7 +62,7 @@ internal static class WorkflowCalculationSnapshots
             }
             raw = new(WorkflowReportCandidate.Values(draft), draft.Coefficient, draft.HasBending, draft.HasChamfer,
                 draft.Comment, draft.PricePerMeter, draft.PricePerPierce, draft.Quote, report)
-            { PlannedBendingBaseline = draft.PlannedBendingBaseline };
+            { PlannedBendingBaseline = draft.PlannedBendingBaseline, PlannedChamferBaseline = draft.PlannedChamferBaseline };
         }
         try { await WorkflowCalculationHistory.SaveAsync(folder, new(1, orderId, projectId, DateTimeOffset.UtcNow, actor, state, raw) { OrderVersion = orderVersion }, token); }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)

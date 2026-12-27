@@ -75,6 +75,31 @@ public sealed class WorkflowInclusionWindowTests
     }
 
     [AvaloniaFact]
+    public async Task EachVariantHasACheckboxAndClicksChangeOnlyThatProject()
+    {
+        using var f = new ProjectFixture(); await f.InitializeAsync();
+        var first = await f.AddAsync();
+        var second = await f.AddAsync(redo: true);
+        var window = new WorkflowWindow(new(Path.Combine(f.DirectoryPath, "preferences.json"))) { DataContext = f.Model, Width = 1180, Height = 768 };
+        try
+        {
+            window.Show(); await Until(() => !f.Model.IsBusy);
+            var grid = window.FindControl<DataGrid>("WorkflowProjectsGrid")!;
+            var firstCheck = Check(grid, f.Model.Projects.Single(p => p.Project.Id == first.Id));
+            var secondCheck = Check(grid, f.Model.Projects.Single(p => p.Project.Id == second.Id));
+            Assert.True(firstCheck.IsEffectivelyVisible); Assert.True(secondCheck.IsEffectivelyVisible);
+            Assert.True(firstCheck.IsChecked); Assert.False(secondCheck.IsChecked);
+            Click(secondCheck); await Until(() => !f.Model.IsBusy);
+            Assert.True(firstCheck.IsChecked); Assert.True(secondCheck.IsChecked);
+            Click(firstCheck); await Until(() => !f.Model.IsBusy);
+            Assert.False(firstCheck.IsChecked); Assert.True(secondCheck.IsChecked);
+            var order = Assert.Single((await f.Store.ReadAsync(TestContext.Current.CancellationToken)).Orders);
+            Assert.Equal(second.Id, Assert.Single(order.IncludedProjects).Id);
+        }
+        finally { WorkflowTestWindows.Close(window); }
+    }
+
+    [AvaloniaFact]
     public async Task FailedToggleRestoresCheckboxWithoutDestroyingTheFocusedControl()
     {
         var gate = new InclusionWriterGate { Fail = true }; using var f = gate.Fixture(); await f.InitializeAsync(); var project = await f.AddAsync();

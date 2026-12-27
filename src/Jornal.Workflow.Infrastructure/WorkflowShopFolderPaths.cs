@@ -15,7 +15,7 @@ public static class WorkflowShopFolderPaths
     {
         var project = order.ActiveProjects.SingleOrDefault(p => p.Id == projectId) ?? throw new WorkflowValidationException("Проект недоступен.");
         var item = order.Items.Single(i => i.Id == project.ItemId);
-        var path = Plan(root, order with { Projects = [project], Items = [item with { IsIncluded = true, CurrentProjectId = project.Id }] }, employees, customers, machines).Single();
+        var path = Plan(root, order with { Projects = [project with { Inclusion = ProjectInclusion.Included }], Items = [item] }, employees, customers, machines).Single();
         RequireSeparateFromProject(project, path.Path);
         return path;
     }
@@ -58,11 +58,9 @@ public static class WorkflowShopFolderPaths
         var orderPrefix = SafeCharacters(blcbLabel) + " ";
         var orderName = Component(orderPrefix + customer, "БЛЦБ и заказчика");
         var projectSuffix = " " + Component(blcbLabel, "БЛЦБ");
-        var active = order.ActiveProjects.ToDictionary(p => p.Id);
         var rows = new List<WorkflowShopFolderPath>();
-        foreach (var item in order.Items.Where(i => i.IsIncluded).OrderBy(i => i.Number))
+        foreach (var project in order.IncludedProjects)
         {
-            if (!active.TryGetValue(item.CurrentProjectId, out var project)) continue;
             // Never normalize, abbreviate or regenerate an established project name.
             RequireProjectName(project.Name);
             var folderName = project.Name + projectSuffix;

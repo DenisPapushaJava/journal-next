@@ -42,7 +42,7 @@ internal sealed class OfficeCalculationInbox(string folder, string database, str
         try
         {
             WorkflowOfficeProjectPaths.RequireOrdinaryCopyPath(path);
-            var store = new WorkflowMdbStore(database, transport);
+            var store = WorkflowMdbStore.OpenOnOfficeServer(database, transport);
             var result = await WorkflowCalculationExchange.ImportAsync(store, null, path, token, projects);
             if (result.PublicationDeferred) return;
             problem = result.PublicationProblem;

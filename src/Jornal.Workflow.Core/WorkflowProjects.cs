@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
 
 namespace Jornal.Workflow.Core;
 
@@ -7,12 +8,20 @@ public sealed record WorkflowOrderItem(Guid Id, int Number, Guid CurrentProjectI
     public int ReviewedThroughVariant { get; init; } = 1;
     public bool IsIncluded { get; init; } = true;
 }
+public enum ProjectInclusion { Inherited, Included, Excluded }
+
 // Specification ID equals project ID. A prepared project has no specification until its first accepted calculation.
 public sealed record CuttingProject(Guid Id, Guid ItemId, int Variant, Guid MachineId,
     decimal ThicknessMm, string Name, string? NativePath, string? ImportProfile,
     DateTimeOffset CreatedAt)
 {
     public bool HasPlannedBending { get; init; }
+    public bool HasPlannedChamfer { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ProjectInclusion Inclusion { get; init; }
+
+    internal bool IsIncludedIn(WorkflowOrderItem item) => !IsDeleted && (Inclusion == ProjectInclusion.Included ||
+        Inclusion == ProjectInclusion.Inherited && item.IsIncluded && item.CurrentProjectId == Id);
     public DateTimeOffset? DeletedAt { get; init; }
     public Guid? DeletedBy { get; init; }
     public ProjectRename? Rename { get; init; }
@@ -82,29 +91,40 @@ public static partial class WorkflowProjects
     public const string PlannedBendingRequiresUpdatedClient =
         "В проекте отмечена гибка. Для первого расчёта обновите программу «Заявки» на этом компьютере.";
 
-    public static CuttingProject RequireBendingPlanProject(WorkflowOrder order, Guid projectId)
+    public const string PlannedChamferRequiresUpdatedClient =
+        "В проекте отмечена фаска. Для первого расчёта обновите программу «Заявки» на этом компьютере.";
+
+    public static CuttingProject RequireBendingPlanProject(WorkflowOrder order, Guid projectId) =>
+        RequirePlannedOperationProject(order, projectId, "гибку");
+
+    public static CuttingProject RequireChamferPlanProject(WorkflowOrder order, Guid projectId) =>
+        RequirePlannedOperationProject(order, projectId, "фаску");
+
+    private static CuttingProject RequirePlannedOperationProject(WorkflowOrder order, Guid projectId, string operation)
     {
         if (order.ActiveProjects.SingleOrDefault(p => p.Id == projectId) is not { NativePath: not null } project ||
             order.HasProjectRename || order.Specifications.Any(s => s.Id == projectId))
-            throw new WorkflowValidationException("До первого расчёта гибку можно изменить только у действующего проекта. Для рассчитанного проекта используйте галочку в расчёте.");
+            throw new WorkflowValidationException($"До первого расчёта {operation} можно изменить только у действующего проекта. Для рассчитанного проекта используйте галочку в расчёте.");
         return project;
     }
 
     public static WorkflowWorkspace SetPlannedBending(WorkflowWorkspace workspace, Guid orderId, long version,
-        Guid projectId, bool bending, Guid actor, DateTimeOffset at)
+        Guid projectId, bool bending, Guid actor, DateTimeOffset at) =>
+        SetPlannedOperation(workspace, orderId, version, projectId, bending, isChamfer: false, actor, at);
+
+    public static WorkflowWorkspace SetPlannedChamfer(WorkflowWorkspace workspace, Guid orderId, long version,
+        Guid projectId, bool chamfer, Guid actor, DateTimeOffset at) =>
+        SetPlannedOperation(workspace, orderId, version, projectId, chamfer, isChamfer: true, actor, at);
+
+    private static WorkflowWorkspace SetPlannedOperation(WorkflowWorkspace workspace, Guid orderId, long version,
+        Guid projectId, bool enabled, bool isChamfer, Guid actor, DateTimeOffset at)
     {
         var order = WorkflowChanges.RequireActiveOrder(workspace, orderId, version);
-        var project = RequireBendingPlanProject(order, projectId);
+        var project = isChamfer ? RequireChamferPlanProject(order, projectId) : RequireBendingPlanProject(order, projectId);
         if (!workspace.Employees.Any(e => e.Id == actor && e.CanWork))
             throw new WorkflowValidationException("Выберите действующего технолога.");
-        if (project.HasPlannedBending == bending) return workspace;
-        var updated = order with
-        {
-            Projects = order.Projects.Select(p => p.Id == projectId ? p with { HasPlannedBending = bending } : p).ToArray(),
-            Version = order.Version + 1,
-            UpdatedAt = at
-        };
-        return workspace with { Orders = workspace.Orders.Select(o => o.Id == orderId ? updated : o).ToArray() };
+        var updated = isChamfer ? project with { HasPlannedChamfer = enabled } : project with { HasPlannedBending = enabled };
+        return project == updated ? workspace : Replace(workspace, order, updated, at);
     }
 
     public static WorkflowWorkspace SetRoot(WorkflowWorkspace workspace, string? root)
@@ -137,24 +157,6 @@ public static partial class WorkflowProjects
         return workspace with { Orders = workspace.Orders.Select(o => o.Id == orderId ? next : o).ToArray() };
     }
 
-    public static WorkflowWorkspace Select(WorkflowWorkspace workspace, Guid orderId, long version, Guid projectId,
-        Guid actor, DateTimeOffset at)
-    {
-        var order = WorkflowChanges.RequireActiveOrder(workspace, orderId, version);
-        if (!workspace.Employees.Any(e => e.Id == actor && e.CanWork)) throw new WorkflowValidationException("Выберите действующего технолога.");
-        var project = order.Projects.Single(p => p.Id == projectId);
-        if (project.IsDeleted) throw new WorkflowValidationException("Проект находится в корзине.");
-        var item = order.Items.Single(i => i.Id == project.ItemId);
-        var latestVariant = order.Projects.Where(p => p.ItemId == item.Id).Max(p => p.Variant);
-        if (item.CurrentProjectId == project.Id && item.ReviewedThroughVariant == latestVariant) return workspace;
-        if (!order.Specifications.Any(s => s.Id == project.Id))
-            throw new WorkflowValidationException("Сначала сохраните расчёт варианта, затем включите его в итог.");
-        var next = order with { Items = order.Items.Select(i => i.Id == item.Id ? i with { CurrentProjectId = project.Id,
-            ReviewedThroughVariant = latestVariant } : i).ToArray(),
-            Version = order.Version + 1, UpdatedAt = at };
-        return workspace with { Orders = workspace.Orders.Select(o => o.Id == orderId ? next : o).ToArray() };
-    }
-
     public static void Validate(WorkflowOrder order, IReadOnlyList<WorkflowMachine> machines)
     {
         if (order.Items is null || order.Projects is null ||
@@ -164,7 +166,7 @@ public static partial class WorkflowProjects
             order.Items.Select(i => i.Number).Distinct().Count() != order.Items.Length ||
             order.Projects.Select(p => p.Id).Distinct().Count() != order.Projects.Length ||
             order.Projects.Select(p => (p.ItemId, p.Variant)).Distinct().Count() != order.Projects.Length ||
-            order.Projects.Any(p => p.Id == Guid.Empty || p.Variant <= 0 || p.ThicknessMm <= 0 ||
+            order.Projects.Any(p => p.Id == Guid.Empty || p.Variant <= 0 || p.ThicknessMm <= 0 || !Enum.IsDefined(p.Inclusion) ||
                 string.IsNullOrWhiteSpace(p.Name) || !machines.Any(m => m.Id == p.MachineId) ||
                 p.DeletedAt.HasValue != p.DeletedBy.HasValue || p.IsDeleted && p.Rename is not null ||
                 p.Rename is { } rename && (rename.Id == Guid.Empty || rename.ThicknessMm <= 0 ||

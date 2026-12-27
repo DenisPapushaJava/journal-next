@@ -14,6 +14,12 @@ public static class WorkflowProjectFiles
         DateTimeOffset now, CancellationToken token = default, bool hasPlannedBending = false) =>
         PrepareAsync(root, order, customer, machine, thickness, itemId, now, Guid.NewGuid(), null, hasPlannedBending, token);
 
+    public static Task<CuttingProject> PrepareReplacementAsync(string? root, WorkflowOrder order, string customer,
+        WorkflowMachine machine, decimal thickness, Guid itemId, Guid projectId, DateTimeOffset now,
+        bool hasPlannedBending, CancellationToken token) =>
+        PrepareRemoteAsync(OrderLocation(root ?? "", order, customer).Root, order, customer, machine, thickness,
+            itemId, projectId, now, token, hasPlannedBending);
+
     public static async Task<CuttingProject> PrepareRemoteAsync(string root, WorkflowOrder order, string customer,
         WorkflowMachine machine, decimal thickness, Guid? itemId, Guid projectId, DateTimeOffset now, CancellationToken token,
         bool hasPlannedBending = false)

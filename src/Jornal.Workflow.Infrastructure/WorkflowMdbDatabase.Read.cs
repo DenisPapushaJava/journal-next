@@ -85,7 +85,7 @@ public sealed partial class WorkflowMdbDatabase
         else if (request.Operation == WorkflowAccessOperation.Inspect) ids = [];
         else
         {
-            var query = request.Query ?? new(); var plan = WorkflowMdbQueries.Build(query, request.Operation == WorkflowAccessOperation.ReadTrash);
+            var query = request.Query ?? new(); var plan = WorkflowMdbQueries.Build(query, request.Operation == WorkflowAccessOperation.ReadTrash, metadata.SchemaVersion);
             total = Convert.ToInt32(session.Scalar(plan.Count, plan.CountParameters), CultureInfo.InvariantCulture);
             using var command = session.Command(plan.SelectIds, plan.Parameters); using var reader = command.ExecuteReader();
             var found = new List<Guid>(); while (reader.Read()) found.Add((Guid)reader[0]);

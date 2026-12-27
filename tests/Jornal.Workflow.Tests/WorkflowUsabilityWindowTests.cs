@@ -61,9 +61,14 @@ public sealed class WorkflowUsabilityWindowTests
             Assert.Equal("Готово 1 из 6", f.Model.CompletenessCaption); Assert.Equal(5, f.Model.WaitingProjectCount);
             f.Model.SelectedProject = f.Model.Projects.Single(p => p.Project.Id == ready.Id);
             var variant = await f.AddAsync("Плазма", redo: true);
-            Assert.Equal("Готово 0 из 6", f.Model.CompletenessCaption); Assert.Equal(1, f.Model.ReviewProjectCount);
-            Assert.True(f.Model.Projects.Single(p => p.Project.Id == ready.Id).HasAlternatives);
-            f.Model.GoToReviewProjectCommand.Execute(null); Assert.Equal(variant.Id, f.Model.SelectedProject!.Project.Id);
+            Assert.Equal("Готово 1 из 6", f.Model.CompletenessCaption); Assert.Equal(0, f.Model.ReviewProjectCount);
+            var current = f.Model.Projects.Single(p => p.Project.Id == ready.Id);
+            var reserve = f.Model.Projects.Single(p => p.Project.Id == variant.Id);
+            Assert.True(current.HasAlternatives);
+            Assert.Equal("1-1", current.Position);
+            Assert.Equal("1-2", reserve.Position);
+            Assert.True(current.ShowInclusionToggle);
+            Assert.True(reserve.ShowInclusionToggle); Assert.False(reserve.DisplayedIncluded);
         }
         finally { WorkflowTestWindows.Close(window); }
     }

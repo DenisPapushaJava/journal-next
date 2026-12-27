@@ -78,7 +78,7 @@ public partial class WorkflowViewModel
         if (IsPlanning) return Block("Создайте проект или отмените ввод его параметров.", CuttingTaskTarget.Projects);
         if (HasHeaderChanges)
             return Block("Сохраните или отмените изменения реквизитов.", CuttingTaskTarget.Header);
-        var included = order.Items.Where(i => i.IsIncluded && order.ActiveProjects.Any(p => p.Id == i.CurrentProjectId)).Select(i => i.CurrentProjectId)
+        var included = order.IncludedProjects.Select(p => p.Id)
             .Concat(order.ActiveSpecifications.Where(s => !order.Projects.Any(p => p.Id == s.Id)).Select(s => s.Id)).ToHashSet();
         string Name(Guid id) => order.Projects.SingleOrDefault(p => p.Id == id)?.Name ?? Drafts.Single(d => d.Id == id).Number;
         if (Drafts.FirstOrDefault(d => included.Contains(d.Id) && d.IsDirty) is { } draft)

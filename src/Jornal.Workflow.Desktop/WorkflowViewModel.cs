@@ -122,7 +122,7 @@ public partial class WorkflowViewModel : ObservableObject
             !_workspace.Orders.Any(o => o.Id == pair.Key) && pair.Value.Result.Length > 0);
     public string OrderTitle => CurrentOrder is { } o ? $"Заявка {o.DisplayNumber} · {CustomerName(o.CustomerId)}" : "Заявки";
     public string TotalText => CurrentOrder is { } o && o.ActiveSpecifications.Any() ? "Резка: " + SpecificationDraft.Money(o.CuttingTotal) + " ₽" +
-        (o.PendingProjectCount > 0 ? " · частично" : HasUnselectedVariant ? " · есть переделка" : "") : "Резка не рассчитана";
+        (o.PendingProjectCount > 0 ? " · частично" : "") : "Резка не рассчитана";
     public string BendingText => CurrentOrder is { } o ? $"Гибка: {o.ActiveSpecifications.Count(s => s.Current.Parameters.HasBending)} спецификаций · цена отдельно" : "";
     private WorkflowOrder? CurrentOrder => _openOrderId is { } id ? _workspace.Orders.SingleOrDefault(o => o.Id == id) ??
         (_loadedOrderSnapshot?.Id == id ? _loadedOrderSnapshot : null) : null;
@@ -471,7 +471,7 @@ public partial class WorkflowViewModel : ObservableObject
     {
         _cardClosedManually = false;
         var sameOrder = _openOrderId == order.Id;
-        if (sameOrder && _loadedOrderVersion != order.Version) MarkResultStale();
+        if (sameOrder && _loadedOrderVersion != order.Version && !SameLetterInputs(_loadedOrderSnapshot, order)) MarkResultStale();
         else if (!sameOrder) { ResetResultPresentation(); ResultText = ""; IsResultExpanded = false; OrderTabIndex = 0; ResultIsStale = false; }
         _loadedOrderVersion = order.Version; _loadedOrderSnapshot = order;
         _openOrderId = order.Id; Drafts.Clear();
@@ -636,7 +636,10 @@ public partial class WorkflowViewModel : ObservableObject
             DatabaseId = _store.DatabaseId,
             Results = _cards.Where(pair => pair.Value.Result.Length > 0)
                 .Select(pair => new WorkflowRestartResult(pair.Key, pair.Value.Version, pair.Value.Result,
-                    pair.Value.ResultExpanded, pair.Value.ResultStale)).ToArray()
+                    pair.Value.ResultExpanded, pair.Value.ResultStale)
+                {
+                    WasGenerated = pair.Value.Result == pair.Value.GeneratedResult
+                }).ToArray()
         };
     }
     public void RestoreRestartDraft(WorkflowRestartDraft draft)
@@ -645,7 +648,8 @@ public partial class WorkflowViewModel : ObservableObject
         foreach (var result in draft.Results ?? [])
             if (_workspace.Orders.Any(o => o.Id == result.OrderId))
                 _cards[result.OrderId] = new(result.Version, false, [], null, null, null, null, null, null,
-                    result.Text, result.Expanded, result.Stale, new(false, null, "", null, null), LetterOnly: true);
+                    result.Text, result.Expanded, result.Stale, new(false, null, "", null, null), LetterOnly: true,
+                    GeneratedResult: result.WasGenerated ? result.Text : null);
         if (draft.OrderId is { } id && _workspace.Orders.SingleOrDefault(o => o.Id == id) is { } order)
         {
             LoadOrder(order);

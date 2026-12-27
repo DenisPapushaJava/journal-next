@@ -14,6 +14,8 @@ public sealed record CalculationDraftSnapshot(ReportValues Values, string Coeffi
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? PlannedBendingBaseline { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? PlannedChamferBaseline { get; init; }
 }
 public sealed record CalculationHistorySnapshot(int Schema, Guid OrderId, Guid ProjectId,
     DateTimeOffset CapturedAt, Guid CapturedBy, SpecificationState? State, CalculationDraftSnapshot? Draft)

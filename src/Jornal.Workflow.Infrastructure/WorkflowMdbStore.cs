@@ -6,6 +6,25 @@ namespace Jornal.Workflow.Infrastructure;
 public sealed partial class WorkflowMdbStore(string path, IWorkflowAccessTransport? transport = null, Guid? databaseId = null) : IWorkflowQueryStore
 {
     private readonly IWorkflowAccessTransport _transport = transport ?? new WorkflowAccessClient();
+
+    public static WorkflowMdbStore OpenOnOfficeServer(string path, IWorkflowAccessTransport? transport = null, Guid? databaseId = null) =>
+        new(path, new OfficeTransport(transport ?? new WorkflowAccessClient()), databaseId);
+
+    private sealed class OfficeTransport(IWorkflowAccessTransport inner) : IWorkflowAccessTransport
+    {
+        public Task<WorkflowAccessResponse> SendAsync(WorkflowAccessRequest request, CancellationToken token = default)
+        {
+            // Only the desktop client migrates the shared database, including on the first read.
+            var inspect = request.Operation == WorkflowAccessOperation.Inspect;
+            return inner.SendAsync(request with
+            {
+                Operation = inspect ? WorkflowAccessOperation.ReadOrders : request.Operation,
+                OrderIds = inspect ? [] : request.OrderIds,
+                OfficeSchema6 = true,
+                SupportsProjectInclusion = true
+            }, token);
+        }
+    }
     private readonly SemaphoreSlim _gate = new(1, 1);
     private WorkflowCatalog? _catalog;
     private bool _inspected;
@@ -29,6 +48,8 @@ public sealed partial class WorkflowMdbStore(string path, IWorkflowAccessTranspo
     public int TrashCount { get; private set; }
     public bool RequiresRefresh { get; private set; }
     public int? OfficeSchemaVersion { get; private set; }
+    public const string PlannedChamferUpgradeMessage = "Для отметки фаски до расчёта обновите «Сервер заявок» и один раз откройте эту MDB в обновлённых «Заявках» на рабочем компьютере.";
+    internal const string ProjectInclusionUpgradeMessage = "Для отдельной галочки проекта обновите «Сервер заявок» и один раз откройте эту MDB в обновлённых «Заявках» на рабочем компьютере.";
     public Guid? RecoveredOrderId { get; private set; }
     public void AcknowledgeRecovery() { RecoveredOrderId = null; _pendingCreate = null; }
     public Task<WorkflowWorkspace> RecordShopHandoffAsync(Guid orderId, long expectedOrderVersion, Guid actor, DateTimeOffset at, CancellationToken token = default) => Locked(async () =>
@@ -42,7 +63,7 @@ public sealed partial class WorkflowMdbStore(string path, IWorkflowAccessTranspo
             if (order?.ShopHandoff is not { } stamp || stamp.ContentHash != WorkflowShopHandoff.Hash(order) ||
                 stamp.OrderVersion != expectedOrderVersion || stamp.ActorId != actor || stamp.At != DateTimeOffset.FromUnixTimeSeconds(at.ToUnixTimeSeconds()))
                 throw new WorkflowOutcomeUnknownException();
-            if (order.ActiveProjects.Where(p => order.Items.Any(i => i.IsIncluded && i.CurrentProjectId == p.Id)).Any(p => p.ShopHandoff is not { } mark ||
+            if (order.IncludedProjects.Any(p => p.ShopHandoff is not { } mark ||
                 mark.ActorId != actor || mark.OrderVersion != expectedOrderVersion || mark.At != stamp.At || mark.ContentHash != WorkflowShopHandoff.ProjectHash(order, p.Id) ||
                 mark.ProjectInputs != WorkflowProjectHandoffInputs.Capture(order, p.Id))) throw new WorkflowOutcomeUnknownException();
             return await MergeCommittedAsync(result, [orderId]).ConfigureAwait(false);
@@ -222,10 +243,16 @@ public sealed partial class WorkflowMdbStore(string path, IWorkflowAccessTranspo
             return SameOrder(old, value) ? null : new WorkflowOrderReplacement(id, old?.Version, value, allowTrashed);
         }).OfType<WorkflowOrderReplacement>().ToArray();
         if (catalog is null && changes.Length == 0) return _snapshot;
+        if (read.OfficeSchemaVersion is < WorkflowMdbSchema.ProjectInclusionVersion &&
+            changes.Any(change => change.Value?.Projects.Any(p => p.Inclusion != ProjectInclusion.Inherited) == true))
+            throw new WorkflowValidationException(ProjectInclusionUpgradeMessage);
+        if (read.OfficeSchemaVersion is < WorkflowMdbSchema.PlannedChamferVersion &&
+            changes.Any(change => change.Value?.Projects.Any(p => p.HasPlannedChamfer) == true))
+            throw new WorkflowValidationException(PlannedChamferUpgradeMessage);
         // Persist the same revision that MDB checks inside its write transaction.
         beforeOfficeInsert?.Invoke(read.Revision);
         var patch = new WorkflowAccessPatch(beforeOfficeInsert is null ? expectedVersion : read.Revision,
-            read.CatalogVersion, catalog, changes) { OfficeReportVersions = officeReportVersions };
+            read.CatalogVersion, catalog, changes) { OfficeReportVersions = officeReportVersions, SupportsPlannedChamfer = true };
         try
         {
             var result = await Send(WorkflowAccessOperation.Apply, token, patch: patch).ConfigureAwait(false);

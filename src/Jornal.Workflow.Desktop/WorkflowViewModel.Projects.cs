@@ -9,7 +9,7 @@ namespace Jornal.Workflow.Desktop;
 
 internal enum ShopFolderAvailability { Checking, Available, NotFound, Unavailable }
 
-public sealed class WorkflowProjectRow(CuttingProject project, int itemNumber, string machine, bool isCurrent,
+public sealed class WorkflowProjectRow(CuttingProject project, int itemNumber, string machine,
     SpecificationState? saved, bool included = true, bool legacyCalculation = false, bool hasAlternatives = false,
     bool hasLocalChanges = false, bool hasManagerMapAction = false, bool remoteStorage = false) : ObservableObject
 {
@@ -46,12 +46,10 @@ public sealed class WorkflowProjectRow(CuttingProject project, int itemNumber, s
     }
     public int ItemNumber { get; } = itemNumber;
     public string Machine { get; } = machine;
-    public bool IsCurrent { get; } = isCurrent;
     public SpecificationState? Saved { get; } = saved;
     public bool IsLegacyCalculation { get; } = legacyCalculation;
     public bool HasProjectActions => !IsLegacyCalculation;
     public bool CanViewHistory => !remoteStorage && Saved is not null && Project.NativePath is not null;
-    public bool CanChooseForTotal => HasProjectActions && !IsDeleted && Saved is not null && hasAlternatives;
     private bool _hasLocalChanges = hasLocalChanges;
     public bool HasLocalChanges => _hasLocalChanges;
     internal void ApplyLocalChanges(bool value)
@@ -66,8 +64,9 @@ public sealed class WorkflowProjectRow(CuttingProject project, int itemNumber, s
     public bool Included => _included;
     public bool DisplayedIncluded => _pendingIncluded ?? IsIncluded;
     public bool CanHitToggle => CanToggle && !_inclusionWritePending;
-    internal void ApplyIncluded(bool value)
+    internal void ApplyIncluded(CuttingProject savedProject, bool value)
     {
+        Project = savedProject;
         if (!SetProperty(ref _included, value, nameof(Included))) return;
         foreach (var name in new[] { nameof(IsIncluded), nameof(DisplayedIncluded), nameof(IsExcluded), nameof(ShopHandoffHint), nameof(State), nameof(DetailsHint) }) OnPropertyChanged(name);
     }
@@ -76,8 +75,8 @@ public sealed class WorkflowProjectRow(CuttingProject project, int itemNumber, s
         _inclusionWritePending = value; _pendingIncluded = value ? requested : null;
         OnPropertyChanged(nameof(CanHitToggle)); OnPropertyChanged(nameof(DisplayedIncluded));
     }
-    public string Position => IsLegacyCalculation ? "Без проекта" : $"{ItemNumber}";
-    public string VariantCaption => hasAlternatives ? $"Вариант {Project.Variant}" : "";
+    public string Position => IsLegacyCalculation ? "Без проекта" : HasAlternatives ? $"{ItemNumber}-{Project.Variant}" : $"{ItemNumber}";
+    public long PositionSortKey => ((long)ItemNumber << 32) + Project.Variant;
     public bool HasAlternatives => hasAlternatives;
     public string Name => Project.Name;
     public string Material => Saved?.Parameters.Material ?? "—";
@@ -86,8 +85,9 @@ public sealed class WorkflowProjectRow(CuttingProject project, int itemNumber, s
     public bool IsActive => !IsDeleted;
     public bool IsIncluded => Included && !IsDeleted;
     public bool IsExcluded => !Included && !IsDeleted;
-    public bool CanToggle => HasProjectActions && !IsDeleted && Project.Rename is null;
-    public bool CanEdit => !remoteStorage && !IsDeleted && Saved is null && Project.NativePath is not null;
+    public bool ShowInclusionToggle => HasProjectActions && !IsDeleted;
+    public bool CanToggle => ShowInclusionToggle && Project.Rename is null;
+    public bool CanEdit => !IsDeleted && Project.NativePath is not null;
     public bool CanTrash => HasProjectActions && !IsDeleted && Project.Rename is null;
     private string? _mapSigningBlock;
     internal void ApplyMapSigningBlock(string? reason)
@@ -113,22 +113,29 @@ public sealed class WorkflowProjectRow(CuttingProject project, int itemNumber, s
         "Подписать PDF-карты AWJC в графе «НОМЕР ЗАКАЗА»" : "Подписать все PDF-карты проекта в графе «Комментарий»" :
         "Поддерживаются PDF БЛОК/AWJC и DOC HansLaser через Microsoft Word");
     public string EditCaption => Project.Rename is null ? "Изменить параметры…" : "Завершить изменение…";
-    public string InclusionHint => IsLegacyCalculation ? "Ранее сохранённый расчёт без проекта" : $"Учитывать позицию {ItemNumber} в сумме, письме и комплектности заявки. Отметка общая для её вариантов.";
+    public string InclusionHint => Project.Rename is not null ? "Откройте меню проекта и завершите изменение параметров." :
+        "Учитывать этот проект в расчёте, письме и задании в цех.";
     public string State => IsDeleted ? "В корзине · файлы сохранены" : Project.Rename is not null ? "Изменение не завершено · откройте параметры" :
-        !Included ? "Исключён из состава заявки" : HasLocalChanges ? "Изменения не сохранены" : Saved is null ? "Нет спецификации" : IsCurrent ? "Рассчитан" : "Другой вариант · вне итога";
+        !Included ? "Исключён из состава заявки" : HasLocalChanges ? "Изменения не сохранены" : Saved is null ? "Нет спецификации" : "Рассчитан";
     public string Total => Saved is null ? "—" : SpecificationDraft.Money(Saved.Calculation.TotalCost);
-    public string ChamferMark => Saved?.Parameters.HasChamfer == true ? "✓" : "";
-    public bool CanChangePlannedBending => HasProjectActions && !IsDeleted && Saved is null && Project.Rename is null && Project.NativePath is not null;
+    public string ChamferMark => (Saved?.Parameters.HasChamfer ?? Project.HasPlannedChamfer) ? "✓" : "";
+    public bool CanChangePlannedOperations => HasProjectActions && !IsDeleted && Saved is null && Project.Rename is null && Project.NativePath is not null;
+    public string PlannedChamferAction => Project.HasPlannedChamfer ? "Снять отметку фаски" : "Отметить фаску";
     public string PlannedBendingAction => Project.HasPlannedBending ? "Снять отметку гибки" : "Отметить гибку";
     public string BendingMark => (Saved?.Parameters.HasBending ?? Project.HasPlannedBending) ? "✓" : "";
-    public string ChamferHint => Saved is null ? "Фаска: спецификация ещё не загружена" : Saved.Parameters.HasChamfer ? "Фаска отмечена" : "Фаска не отмечена";
+    public string ChamferHint => Saved is null
+        ? Project.HasPlannedChamfer ? "Фаска отмечена до расчёта" : "Фаска: спецификация ещё не загружена"
+        : Saved.Parameters.HasChamfer ? "Фаска отмечена" : "Фаска не отмечена";
     public string BendingHint => Saved is null
         ? Project.HasPlannedBending ? "Гибка отмечена до расчёта" : "Гибка: спецификация ещё не загружена"
         : Saved.Parameters.HasBending ? "Гибка отмечена" : "Гибка не отмечена";
-    internal void ApplyPlannedBending(CuttingProject project)
+    internal void ApplyPlannedOperations(CuttingProject project)
     {
         Project = project;
         OnPropertyChanged(nameof(Project));
+        OnPropertyChanged(nameof(PlannedChamferAction));
+        OnPropertyChanged(nameof(ChamferMark));
+        OnPropertyChanged(nameof(ChamferHint));
         OnPropertyChanged(nameof(PlannedBendingAction));
         OnPropertyChanged(nameof(BendingMark));
         OnPropertyChanged(nameof(BendingHint));
@@ -136,7 +143,7 @@ public sealed class WorkflowProjectRow(CuttingProject project, int itemNumber, s
     public string? FolderPath => remoteStorage ? null : Path.GetDirectoryName(Project.NativePath ?? Saved?.SourcePath);
     public bool HasFolder => remoteStorage ? !IsDeleted && Project.NativePath is not null : !string.IsNullOrWhiteSpace(FolderPath);
     public bool CanPublishFiles => remoteStorage && HasFolder;
-    public bool CanCreateVariant => !remoteStorage && CanTrash;
+    public bool CanCreateVariant => CanTrash;
     public string FolderHint => HasFolder ? remoteStorage ? "Открыть локальную копию проекта" : "Открыть папку проекта" : "Папка проекта не задана";
     private string? _shopFolderPath;
     private string? _resolvedShopFolderPath;
@@ -201,6 +208,7 @@ public partial class WorkflowViewModel
     [ObservableProperty] private WorkflowMachine? _planMachine;
     [ObservableProperty] private string _planThickness = "";
     [ObservableProperty] private bool _planHasBending;
+    [ObservableProperty] private bool _planHasChamfer;
     [ObservableProperty] private bool _resultIsStale;
     [ObservableProperty] private bool _isResultExpanded;
     [ObservableProperty] private int _orderTabIndex;
@@ -218,13 +226,8 @@ public partial class WorkflowViewModel
     public string PlannedName => PlanMachine is null ? "" : WorkflowProjectNames.Tag(PlanMachine) + " · " + WorkflowProjectNames.Extension(PlanMachine) + " · время ЧЧММСС";
     public string ProjectsStatus => CurrentOrder is not { } order ? "" :
         $"{order.ActiveSpecifications.Count()} рассчитано · {order.PendingProjectCount} ожидает спецификацию" +
-        (HasUnselectedVariant ? " · выберите актуальные варианты" : "") +
         (order.ActiveSpecifications.Count(s => s.Current.Parameters.HasBending) is > 0 and var bending ? $" · гибка: {bending} (цена отдельно)" : "") +
-        (order.Items.Count(i => !i.IsIncluded) is > 0 and var excluded ? $" · исключено позиций: {excluded}" : "");
-    private bool HasUnselectedVariant => CurrentOrder is { } order && order.Items.Any(item => item.IsIncluded &&
-        order.ActiveProjects.Any(p => p.ItemId == item.Id) &&
-        (!order.ActiveProjects.Any(p => p.Id == item.CurrentProjectId) ||
-         order.ActiveProjects.Any(p => p.ItemId == item.Id && p.Variant > item.ReviewedThroughVariant)));
+        (order.ActiveProjects.Count() - order.IncludedProjects.Count() is > 0 and var excluded ? $" · исключено проектов: {excluded}" : "");
     [RelayCommand(CanExecute = nameof(CanAddProject))] private void AddProject()
     {
         if (!CanUse || !IsCurrentOrderActive) return;
@@ -232,17 +235,20 @@ public partial class WorkflowViewModel
         if (HasCurrentCardEdits) { Error = "Сохраните или отмените текущие изменения."; return; }
         _redoItem = null; PlanMachine ??= _workspace.Machines.FirstOrDefault();
         PlanHasBending = false;
+        PlanHasChamfer = false;
         IsPlanning = true; OnPropertyChanged(nameof(PlanTitle)); Error = null;
         TryRestoreOfficeCreation(() => RestoreOfficeProjectForm(CurrentOrder!));
     }
     [RelayCommand] private void RedoProject()
     {
-        if (!CanUse || !IsCurrentOrderActive || SelectedProject is not { IsDeleted: false, IsLegacyCalculation: false } row) return;
+        if (!CanUse || !IsCurrentOrderActive || SelectedProject is not { CanCreateVariant: true } row) return;
+        if (AuthorProblem is { } problem) { Error = problem; return; }
         if (CurrentOrder?.HasProjectRename == true) { Error = "Сначала завершите изменение параметров проекта."; return; }
         if (HasCurrentCardEdits) { Error = "Сохраните или отмените текущие изменения."; return; }
         _redoItem = row.Project.ItemId; PlanMachine = _workspace.Machines.Single(m => m.Id == row.Project.MachineId);
         PlanThickness = row.Thickness;
         PlanHasBending = row.Saved?.Parameters.HasBending ?? row.Project.HasPlannedBending;
+        PlanHasChamfer = row.Saved?.Parameters.HasChamfer ?? row.Project.HasPlannedChamfer;
         IsPlanning = true; OnPropertyChanged(nameof(PlanTitle)); Error = null;
         TryRestoreOfficeCreation(() => RestoreOfficeProjectForm(CurrentOrder!));
     }
@@ -269,10 +275,11 @@ public partial class WorkflowViewModel
                 var machine = PlanMachine ?? throw new WorkflowValidationException("Выберите станок.");
                 var thickness = SpecificationDraft.Decimal(PlanThickness, "толщину");
                 var item = _redoItem;
-                var bending = PlanHasBending;
+                var bending = PlanHasBending; var chamfer = PlanHasChamfer;
                 var root = _workspace.ProjectRoot ?? throw new WorkflowValidationException("Выберите общую папку проектов в настройках.");
-                _preparedProject = await Task.Run(() => WorkflowProjectFiles.PrepareAsync(root, order,
+                var prepared = await Task.Run(() => WorkflowProjectFiles.PrepareAsync(root, order,
                     CustomerName(order.CustomerId), machine, thickness, item, DateTimeOffset.Now, hasPlannedBending: bending));
+                _preparedProject = prepared with { HasPlannedChamfer = chamfer };
                 OnPropertyChanged(nameof(CanEditPlan));
             }
             var latest = await _store.ReadOrderAsync(order.Id);
@@ -282,24 +289,14 @@ public partial class WorkflowViewModel
                 project = _preparedProject = project with { Variant = target.Projects.Where(p => p.ItemId == project.ItemId).Select(p => p.Variant).DefaultIfEmpty().Max() + 1 };
             _workspace = await _store.WriteOrderAsync(order.Id, target.Version, book =>
                 WorkflowProjects.Add(book, order.Id, target.Version, project, actor, DateTimeOffset.UtcNow));
-            if (target.Version == CardVersion) _loadedOrderVersion = CurrentOrder!.Version;
+            if (target.Version == CardVersion && CurrentOrder is { } saved)
+            {
+                _loadedOrderVersion = saved.Version;
+                if (!SameLetterInputs(target, saved)) MarkResultStale();
+            }
             _preparedProject = null; IsPlanning = false; OnPropertyChanged(nameof(CanEditPlan));
             RefreshOrders(); RefreshProjects(project.Id); NotifyOrder();
             if (project.HasPlannedBending && !IsRemoteStorage) await EnsureSavedBendingFoldersAsync(CurrentOrder!, [project.Id]);
-        });
-    }
-    [RelayCommand] private async Task SelectProjectForTotalAsync()
-    {
-        if (!CanUse || CurrentOrder is not { IsDeleted: false } order || SelectedProject is not { IsDeleted: false, IsLegacyCalculation: false } row) return;
-        if (HasCurrentCardEdits) { Error = "Сохраните или отмените изменения перед выбором варианта."; return; }
-        await RunAsync(async () =>
-        {
-            var actor = ActorId();
-            var expected = CardVersion;
-            _workspace = await _store.WriteOrderAsync(order.Id, expected, book =>
-                WorkflowProjects.Select(book, order.Id, expected, row.Project.Id, actor, DateTimeOffset.UtcNow));
-            _loadedOrderVersion = CurrentOrder!.Version;
-            MarkResultStale(); RefreshProjects(row.Project.Id); RefreshOrders(); NotifyOrder();
         });
     }
     partial void OnSelectedProjectChanged(WorkflowProjectRow? value)
@@ -343,19 +340,24 @@ public partial class WorkflowViewModel
             Projects.Clear();
             if (CurrentOrder is { } order)
             {
-                foreach (var project in order.Projects.Where(p => p.IsDeleted == ShowTrashedProjects).OrderBy(p => order.Items.Single(i => i.Id == p.ItemId).Number).ThenBy(p => p.Variant))
+                var byPosition = order.Projects.OrderBy(p => p.Variant).ToLookup(p => p.ItemId);
+                var included = order.IncludedProjects.Select(p => p.Id).ToHashSet();
+                foreach (var item in order.Items.OrderBy(i => i.Number))
                 {
-                    var item = order.Items.Single(i => i.Id == project.ItemId);
-                    var machine = _workspace.Machines.SingleOrDefault(m => m.Id == project.MachineId);
-                    var row = new WorkflowProjectRow(project, item.Number, machine?.Name ??
-                        order.Specifications.SingleOrDefault(s => s.Id == project.Id)?.Current.Parameters.Machine ?? "Станок удалён",
-                        !project.IsDeleted && item.CurrentProjectId == project.Id, order.Specifications.SingleOrDefault(s => s.Id == project.Id)?.Current, item.IsIncluded,
-                        hasAlternatives: order.ActiveProjects.Count(p => p.ItemId == project.ItemId) > 1,
-                        hasLocalChanges: Drafts.SingleOrDefault(d => d.Id == project.Id)?.IsDirty == true,
-                        hasManagerMapAction: !IsRemoteStorage && machine is not null && WorkflowManagerMapBundle.Supports(project, machine),
-                        remoteStorage: IsRemoteStorage);
-                    if (pendingFiles?.Contains(project.Id) == true) row.ApplyPendingOfficeFiles(true);
-                    Projects.Add(row);
+                    var variants = byPosition[item.Id];
+                    foreach (var project in variants.Where(p => p.IsDeleted == ShowTrashedProjects))
+                    {
+                        var machine = _workspace.Machines.SingleOrDefault(m => m.Id == project.MachineId);
+                        var row = new WorkflowProjectRow(project, item.Number, machine?.Name ??
+                            order.Specifications.SingleOrDefault(s => s.Id == project.Id)?.Current.Parameters.Machine ?? "Станок удалён",
+                            order.Specifications.SingleOrDefault(s => s.Id == project.Id)?.Current, included.Contains(project.Id),
+                            hasAlternatives: variants.Skip(1).Any(),
+                            hasLocalChanges: Drafts.SingleOrDefault(d => d.Id == project.Id)?.IsDirty == true,
+                            hasManagerMapAction: !IsRemoteStorage && machine is not null && WorkflowManagerMapBundle.Supports(project, machine),
+                            remoteStorage: IsRemoteStorage);
+                        if (pendingFiles?.Contains(project.Id) == true) row.ApplyPendingOfficeFiles(true);
+                        Projects.Add(row);
+                    }
                 }
                 if (!ShowTrashedProjects)
                     foreach (var draft in Drafts.Where(d => !order.Projects.Any(p => p.Id == d.Id)))
@@ -363,7 +365,7 @@ public partial class WorkflowViewModel
                         var saved = draft.Saved;
                         var project = new CuttingProject(draft.Id, Guid.Empty, 1, draft.MachineId,
                             saved?.Parameters.ThicknessMm ?? 0, draft.Caption, null, draft.ImportProfile, saved?.SavedAt ?? order.CreatedAt);
-                        Projects.Add(new(project, 0, draft.Machine, true, saved, legacyCalculation: true, hasLocalChanges: draft.IsDirty));
+                        Projects.Add(new(project, 0, draft.Machine, saved, legacyCalculation: true, hasLocalChanges: draft.IsDirty));
                     }
             }
             SelectedProject = Projects.SingleOrDefault(p => p.Project.Id == id) ?? Projects.FirstOrDefault();

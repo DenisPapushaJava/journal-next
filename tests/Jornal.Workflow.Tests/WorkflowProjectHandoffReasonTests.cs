@@ -76,10 +76,10 @@ public sealed class WorkflowProjectHandoffReasonTests
         json["SchemaVersion"] = 14; json["Orders"]![0]!["Projects"]![0]!["ShopHandoff"]!.AsObject().Remove("ProjectInputs");
         var path = Path.Combine(f.Root, "old.json"); var bytes = System.Text.Encoding.UTF8.GetBytes(json.ToJsonString()); await File.WriteAllBytesAsync(path, bytes, Token);
         var upgraded = await new LocalWorkflowWorkspaceStore(path).ReadAsync(Token); var order = upgraded.Orders.Single();
-        Assert.Equal(15, upgraded.SchemaVersion); Assert.Null(order.Projects.Single().ShopHandoff!.ProjectInputs);
+        Assert.Equal(WorkflowWorkspace.CurrentSchema, upgraded.SchemaVersion); Assert.Null(order.Projects.Single().ShopHandoff!.ProjectInputs);
         Assert.Equal(bytes, await File.ReadAllBytesAsync(Assert.Single(Directory.GetFiles(f.Root, "old.json.*.bak")), Token));
         order = order with { Blcb = "009338", Version = order.Version + 1 };
-        var p = order.Projects.Single(); var row = new WorkflowProjectRow(p, 1, "Лазер", true, order.Specifications.Single().Current);
+        var p = order.Projects.Single(); var row = new WorkflowProjectRow(p, 1, "Лазер", order.Specifications.Single().Current);
         row.ApplyShopHandoff(order, upgraded.Employees, 0xFF80FFFF);
         Assert.True(row.HasShopHandoffChanges); Assert.Contains("Точные отличия не сохранены", row.ShopHandoffHint); Assert.DoesNotContain("Материал:", row.ShopHandoffHint);
         var resent = Mark(upgraded with { Orders = [order] }).Orders.Single(); row.ApplyShopHandoff(resent, upgraded.Employees, 0xFF80FFFF);

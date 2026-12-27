@@ -453,7 +453,7 @@
                 <ui:JournalButton Label="Выбрать папку хранения…" Click="OnProjectStorageSettings" IsVisible="{Binding NeedsProjectRoot}" Margin="8,0,0,4" />
               </WrapPanel>
               <Border x:Name="WorkflowProjectPlan" Grid.Row="2" Classes="panel" Padding="12" IsVisible="{Binding IsPlanning}">
-                <Grid RowDefinitions="Auto,8,Auto,4,Auto" ColumnDefinitions="244,12,100,16,Auto,16,Auto,8,Auto,*">
+                <Grid RowDefinitions="Auto,8,Auto,4,Auto" ColumnDefinitions="*,12,100,16,Auto,16,Auto,8,Auto">
                   <Grid Grid.ColumnSpan="9" ColumnDefinitions="Auto,12,*">
                     <TextBlock Text="{Binding PlanTitle}" FontWeight="SemiBold" />
                     <TextBlock Grid.Column="2" Text="{Binding PlannedName}" Classes="muted" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding PlannedName}" />
@@ -463,9 +463,14 @@
                     <ComboBox.ItemTemplate><DataTemplate x:DataType="core:WorkflowMachine"><TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Name}" /></DataTemplate></ComboBox.ItemTemplate>
                   </ComboBox>
                   <ui:EntrySuggestionComboBox Classes="tabular" x:Name="WorkflowProjectThickness" Grid.Row="4" Grid.Column="2" Value="{Binding PlanThickness}" Suggestions="{Binding PlanThicknessSuggestions}" HorizontalAlignment="Stretch" IsEnabled="{Binding CanEditPlan}" AutomationProperties.Name="Толщина проекта, мм" />
-                  <CheckBox x:Name="WorkflowProjectPlanBending" Grid.Row="4" Grid.Column="4" Content="Гибка"
-                            IsChecked="{Binding PlanHasBending, Mode=TwoWay}" IsEnabled="{Binding CanEditPlan}"
-                            VerticalAlignment="Center" ToolTip.Tip="Создать папку ГИБКА рядом с заготовкой" />
+                  <StackPanel Grid.Row="4" Grid.Column="4" Orientation="Horizontal" Spacing="8">
+                    <CheckBox x:Name="WorkflowProjectPlanBending" Content="Гибка"
+                              IsChecked="{Binding PlanHasBending, Mode=TwoWay}" IsEnabled="{Binding CanEditPlan}"
+                              VerticalAlignment="Center" ToolTip.Tip="Создать папку ГИБКА рядом с заготовкой" />
+                    <CheckBox x:Name="WorkflowProjectPlanChamfer" Content="Фаска"
+                              IsChecked="{Binding PlanHasChamfer, Mode=TwoWay}" IsEnabled="{Binding CanEditPlan}"
+                              VerticalAlignment="Center" ToolTip.Tip="Отметить фаску в первом расчёте проекта" />
+                  </StackPanel>
                   <ui:JournalButton x:Name="CreateWorkflowProject" Grid.Row="4" Grid.Column="6" Label="Создать проект" Classes="primary" Command="{Binding CreateProjectCommand}" ToolTip.Tip="{Binding CreateProjectHint}" ToolTip.ShowOnDisabled="True" />
                   <ui:JournalButton x:Name="CancelWorkflowProjectPlan" Grid.Row="4" Grid.Column="8" Label="Отмена" Command="{Binding CancelPlanningCommand}" ToolTip.Tip="{Binding CancelPlanningHint}" ToolTip.ShowOnDisabled="True" />
                 </Grid>
@@ -485,11 +490,11 @@
                 <DataGrid.Columns>
                   <DataGridTemplateColumn Header="Учитывать" Width="80" CanUserSort="False"><DataGridTemplateColumn.CellTemplate>
                     <DataTemplate x:DataType="vm:WorkflowProjectRow">
-                      <CheckBox IsChecked="{Binding DisplayedIncluded, Mode=OneWay}" IsEnabled="{Binding CanToggle}" IsHitTestVisible="{Binding CanHitToggle}" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                ToolTip.Tip="{Binding InclusionHint}" AutomationProperties.Name="{Binding InclusionHint}" Click="OnProjectIncluded" />
+                      <CheckBox IsChecked="{Binding DisplayedIncluded, Mode=OneWay}" IsVisible="{Binding ShowInclusionToggle}" IsEnabled="{Binding CanToggle}" IsHitTestVisible="{Binding CanHitToggle}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                ToolTip.Tip="{Binding InclusionHint}" ToolTip.ShowOnDisabled="True" AutomationProperties.Name="{Binding InclusionHint}" Click="OnProjectIncluded" />
                     </DataTemplate>
                   </DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
-                  <DataGridTemplateColumn Header="№" Width="40" SortMemberPath="Position"><DataGridTemplateColumn.CellTemplate>
+                  <DataGridTemplateColumn Header="№" Width="52" SortMemberPath="PositionSortKey"><DataGridTemplateColumn.CellTemplate>
                     <DataTemplate x:DataType="vm:WorkflowProjectRow">
                       <TextBlock Text="{Binding Position}" Classes="tabular workflowProjectInfo" Classes.excluded="{Binding IsExcluded}"
                                  Margin="4,4" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Position}" />
@@ -511,7 +516,6 @@
                         <StackPanel Spacing="2" Margin="4,4" IsVisible="{Binding !IsExcluded}">
                           <TextBlock Text="{Binding Name}" TextWrapping="Wrap" MaxLines="0" TextTrimming="None" Classes="workflowProjectInfo projectName" Classes.excluded="{Binding IsExcluded}" ToolTip.Tip="{Binding Name}" />
                           <WrapPanel>
-                            <TextBlock Text="{Binding VariantCaption}" IsVisible="{Binding HasAlternatives}" Classes="muted" FontSize="12" Margin="0,0,8,0" />
                             <TextBlock Text="{Binding Material}" Classes="workflowProjectInfo projectMaterial" Classes.excluded="{Binding IsExcluded}" FontSize="12" Margin="0,0,8,0" />
                             <TextBlock Text="{Binding State}" Classes="workflowProjectInfo" Classes.excluded="{Binding IsExcluded}" FontSize="12" />
                             <TextBlock Text="Есть неотправленные файлы" IsVisible="{Binding HasPendingOfficeFiles}" Classes="muted"
@@ -573,10 +577,10 @@
                         <Button.Flyout>
                           <MenuFlyout Opened="OnProjectActionsOpened">
                             <MenuItem Header="{Binding EditCaption}" IsEnabled="{Binding CanEdit}" IsVisible="{Binding IsActive}" Click="OnEditProject" />
-                            <MenuItem Header="{Binding PlannedBendingAction}" IsVisible="{Binding CanChangePlannedBending}" Click="OnTogglePlannedBending" />
+                            <MenuItem Header="{Binding PlannedBendingAction}" IsVisible="{Binding CanChangePlannedOperations}" Click="OnTogglePlannedBending" />
+                            <MenuItem Header="{Binding PlannedChamferAction}" IsVisible="{Binding CanChangePlannedOperations}" Click="OnTogglePlannedChamfer" />
                             <MenuItem Header="Создать другой вариант…" IsVisible="{Binding IsActive}" IsEnabled="{Binding CanCreateVariant}" Click="OnRedoProject" />
                             <MenuItem Header="Отправить изменённые файлы…" IsVisible="{Binding CanPublishFiles}" Click="OnPublishOfficeProject" />
-                            <MenuItem Header="Использовать в итоге" IsVisible="{Binding CanChooseForTotal}" Click="OnSelectProjectForTotal" />
                             <MenuItem Header="История расчёта…" IsEnabled="{Binding CanViewHistory}" Click="OnCalculationHistory" />
                             <MenuItem Header="Подписать карты раскроя" IsVisible="{Binding IsActive}" IsEnabled="{Binding CanSignMaps}" ToolTip.Tip="{Binding MapSigningHint}" ToolTip.ShowOnDisabled="True" Click="OnSignProjectMaps" />
                             <MenuItem Header="{Binding ManagerMapActionCaption}" IsVisible="{Binding HasManagerMapAction}" IsEnabled="{Binding CanMergeManagerMaps}"
@@ -729,6 +733,7 @@
               </Grid>
               <Border x:Name="WorkflowResultPaper" Grid.Row="2" Classes="panel result-editor" Background="{Binding ResultPaperBrush}" BorderThickness="1" CornerRadius="8" ClipToBounds="True">
                 <TextBox x:Name="WorkflowResultEditor" Classes="result-editor" Text="{Binding ResultText, Mode=TwoWay}" IsReadOnly="{Binding !CanEditResult}"
+                         CopyingToClipboard="OnResultTextCopying"
                          AcceptsReturn="True" TextWrapping="Wrap" FontFamily="Arial" FontSize="{Binding ResultFontSizePixels}" Foreground="{Binding ResultTextBrush}"
                          CaretBrush="{Binding ResultTextBrush}" SelectionBrush="#466991" SelectionForegroundBrush="White" Background="Transparent" BorderThickness="0" Padding="12"
                          PlaceholderText="Сформируйте результат или введите текст" PlaceholderForeground="{Binding ResultTextBrush}"
@@ -750,7 +755,7 @@
                 <TextBlock x:Name="WorkflowResultStatus" Text="{Binding ResultStatus}" Classes="muted result-feedback" Classes.problem="{Binding HasResultStatusError}"
                            FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ResultStatus}" AutomationProperties.LiveSetting="Polite" />
                 <Button x:Name="UndoWorkflowResultClear" Grid.Column="2" Content="Отменить очистку" Classes="progress-link" Margin="0" Command="{Binding UndoClearResultCommand}" IsVisible="{Binding CanUndoClearResult}" />
-                <Button x:Name="UpdateWorkflowLetter" Grid.Column="2" Content="Обновить письмо" Classes="progress-link" Margin="0"
+                <Button x:Name="UpdateWorkflowLetter" Grid.Column="2" Content="{Binding UpdateLetterCaption}" Classes="progress-link" Margin="0"
                         IsVisible="{Binding CanUpdateStaleLetter}" ToolTip.Tip="Сформировать письмо по сохранённым расчётам" Click="OnGenerateResult" />
               </Grid>
             </Grid>

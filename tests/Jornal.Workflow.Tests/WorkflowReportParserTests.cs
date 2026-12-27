@@ -38,6 +38,9 @@ public sealed class WorkflowReportParserTests
         Assert.Empty(candidate.Conflicts); Assert.True(candidate.Ready);
         Assert.Equal("Сплав", candidate.Draft!.Material); Assert.Equal("Нержавеющая сталь", candidate.Draft.MaterialGroup);
         Assert.Equal("320", candidate.Draft.PricePerMeter); Assert.Equal(steel.Id, candidate.Draft.Rate().Id);
+        candidate.Draft.Thickness = "8";
+        Assert.False(candidate.Ready);
+        Assert.Contains("В проекте 6 мм, в спецификации 8 мм", candidate.Message);
     }
 
     private static SpecificationValue<T> Value<T>(T value) => new(value, []);

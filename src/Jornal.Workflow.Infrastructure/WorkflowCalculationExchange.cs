@@ -61,6 +61,7 @@ public static class WorkflowCalculationExchange
         if (order.Version != draft.OrderVersion || order.HasProjectRename)
             throw new WorkflowValidationException($"Заявка {order.DisplayNumber} изменилась в офисе. Домашний пакет сохранён для сверки.");
 
+        draft.RequirePlannedChamferSupport(order);
         var inputs = new List<Input>();
         var calculation = book;
         foreach (var entry in draft.Entries)

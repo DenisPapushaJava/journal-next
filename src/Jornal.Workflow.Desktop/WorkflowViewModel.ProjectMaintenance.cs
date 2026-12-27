@@ -18,12 +18,23 @@ public partial class WorkflowViewModel
         try
         {
             var project = order.Projects.Single(p => p.Id == projectId);
-            if (project.IsDeleted || project.NativePath is null || order.Specifications.Any(s => s.Id == project.Id))
-                throw new WorkflowValidationException("Изменение доступно только для пустой заготовки без принятой спецификации.");
+            if (project.IsDeleted || project.NativePath is null)
+                throw new WorkflowValidationException("Этот проект недоступен для изменения параметров.");
+            if (_connection.Office is { CanWrite: false })
+                throw new WorkflowValidationException("Удалённое сохранение выключено в панели сервера.");
+            if (IsRemoteStorage && _connection.RemoteClient is null)
+                throw new WorkflowValidationException("Подключитесь к офисному серверу, чтобы изменить параметры проекта.");
+            var actor = ActorId();
+            var replacement = new WorkflowProjectReplacement(_store, _connection.RemoteClient, _preferences.DirectoryPath,
+                order.Id, project.Id, actor);
+            var editor = new WorkflowProjectEditorViewModel(_store, _workspace, order, project, actor, ApplyProjectSnapshot,
+                replacement, IsRemoteStorage, Projects.Any(row => row.Project.Id == project.Id && row.HasPendingOfficeFiles));
             Error = null;
-            return new(_store, _workspace, order.Id, project.Id, ActorId(), book => ApplyProjectSnapshot(book));
+            return editor;
         }
         catch (WorkflowValidationException ex) { Error = ex.Message; return null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { Error = "Не удалось открыть сохранённые параметры замены. Проверьте доступ к локальным настройкам."; return null; }
     }
 
     private void ApplyProjectSnapshot(WorkflowWorkspace book, Guid? selectProject = null)
@@ -42,7 +53,7 @@ public partial class WorkflowViewModel
             var book = await _store.WriteOrderAsync(order.Id, expected, w =>
                 WorkflowProjects.SetTrash(w, order.Id, expected, projectId, deleted, actor, DateTimeOffset.UtcNow));
             if (!deleted) ShowTrashedProjects = false;
-            ApplyProjectSnapshot(book, deleted ? null : projectId); MarkResultStale();
+            ApplyProjectSnapshot(book, deleted ? null : projectId);
         });
     }
 

@@ -101,7 +101,7 @@
         "security": [{ "AdminKey": [] }],
         "responses": {
           "200": {
-            "description": "Токен хранилища на 30 дней и признак разрешённой записи.",
+            "description": "Токен хранилища без календарного срока действия и признак разрешённой записи.",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/StorageConnection" } } }
           },
           "401": { "$ref": "#/components/responses/Unauthorized" },
@@ -436,6 +436,7 @@
           "calculation": { "type": "boolean" },
           "guardedCalculation": { "type": "boolean" },
           "plannedBending": { "type": "boolean" },
+          "plannedChamfer": { "type": "boolean" },
           "shopTransfer": { "type": "boolean" },
           "shopPublicationJournal": { "type": "boolean" }
         }
@@ -504,7 +505,8 @@
               }
             }
           },
-          "supportsPlannedBending": { "type": "boolean" }
+          "supportsPlannedBending": { "type": "boolean" },
+          "supportsPlannedChamfer": { "type": "boolean" }
         }
       },
       "DatabaseResponse": {
@@ -534,7 +536,8 @@
           "machineId": { "$ref": "#/components/schemas/Id" },
           "thicknessMm": { "type": "number", "minimum": 0, "exclusiveMinimum": true },
           "itemId": { "type": "string", "format": "uuid", "nullable": true },
-          "hasPlannedBending": { "type": "boolean", "default": false }
+          "hasPlannedBending": { "type": "boolean", "default": false },
+          "hasPlannedChamfer": { "type": "boolean", "default": false }
         }
       },
       "PreparedProject": {
@@ -549,7 +552,8 @@
           "machineId": { "$ref": "#/components/schemas/Id" },
           "thicknessMm": { "type": "number" },
           "importProfile": { "type": "string", "nullable": true },
-          "hasPlannedBending": { "type": "boolean" }
+          "hasPlannedBending": { "type": "boolean" },
+          "hasPlannedChamfer": { "type": "boolean" }
         }
       },
       "CalculationPreparation": {
@@ -561,6 +565,7 @@
           "ensureBending": { "type": "boolean" },
           "beforeFirstCalculation": { "type": "boolean", "default": false },
           "supportsPlannedBending": { "type": "boolean" },
+          "supportsPlannedChamfer": { "type": "boolean" },
           "report": {
             "type": "object",
             "nullable": true,

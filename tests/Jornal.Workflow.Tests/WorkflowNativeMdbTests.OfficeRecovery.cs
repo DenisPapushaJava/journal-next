@@ -89,7 +89,7 @@ public sealed partial class WorkflowNativeMdbTests
             {
                 var request = (await message.Content!.ReadFromJsonAsync<WorkflowOfficeProjectPreparation>(cancellation))!;
                 var snapshot = await access.SendAsync(new(1, WorkflowAccessOperation.ReadOrders, path, database,
-                    OrderIds: [orderId!.Value], OfficeSchema6: true), cancellation);
+                    OrderIds: [orderId!.Value], OfficeSchema6: true, SupportsProjectInclusion: true), cancellation);
                 var order = Assert.Single(snapshot.Orders!);
                 Assert.Equal(order.Version, request.OrderVersion);
                 var machine = snapshot.Catalog!.Machines.Single(m => m.Id == request.MachineId);
@@ -116,7 +116,7 @@ public sealed partial class WorkflowNativeMdbTests
             var response = await access.SendAsync(command with
             {
                 Operation = command.Operation == WorkflowAccessOperation.Inspect ? WorkflowAccessOperation.ReadOrders : command.Operation,
-                Path = path, OfficeSchema6 = true
+                Path = path, OfficeSchema6 = true, SupportsProjectInclusion = true
             }, cancellation);
             if (value?.Projects.Length > 0 && ++projectWrites == 1)
                 throw new HttpRequestException("Lost response after committing the project.");

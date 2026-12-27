@@ -43,8 +43,7 @@ public partial class WorkflowWindow
                     if (model.CanRetryCalculation) model.ExplainCalculationRetry();
                     return;
                 }
-                // Manual text is replaced only through the same explicit confirmation as the result toolbar.
-                if (rebuildText || !model.KeepCurrentManualResult())
+                if (!model.KeepCurrentManualResult())
                     await GenerateResultAsync(model, openResult: rebuildText);
                 if (IsVisible && ReferenceEquals(Model, model) && !_lifetime.IsCancellationRequested)
                     managerMaps = model.MergeManagerMapsAfterCalculationAsync(review, _lifetime.Token);

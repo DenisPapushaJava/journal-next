@@ -86,17 +86,22 @@ public sealed record WorkflowOrder(Guid Id, long Number, Guid CustomerId, Guid M
     [JsonIgnore] public IEnumerable<CuttingProject> ActiveProjects => Projects.Where(p => !p.IsDeleted);
     [JsonIgnore] public bool HasProjectRename => Projects.Any(p => p.Rename is not null);
     [JsonIgnore] public string DisplayNumber => ReferenceNumber;
+    [JsonIgnore] public IEnumerable<CuttingProject> IncludedProjects =>
+        from item in Items
+        join project in ActiveProjects on item.Id equals project.ItemId
+        where project.IsIncludedIn(item)
+        orderby item.Number, project.Variant
+        select project;
     [JsonIgnore] public IEnumerable<WorkflowSpecification> ActiveSpecifications
     {
         get
         {
             var projectIds = Projects.Select(p => p.Id).ToHashSet();
-            var currentIds = ActiveProjects.Where(p => Items.Any(i => i.IsIncluded && i.CurrentProjectId == p.Id)).Select(p => p.Id).ToHashSet();
+            var currentIds = IncludedProjects.Select(p => p.Id).ToHashSet();
             return Specifications.Where(s => !projectIds.Contains(s.Id) || currentIds.Contains(s.Id));
         }
     }
-    [JsonIgnore] public int PendingProjectCount => Items.Count(i => i.IsIncluded && ActiveProjects.Any(p => p.ItemId == i.Id) &&
-        (!ActiveProjects.Any(p => p.Id == i.CurrentProjectId) || !Specifications.Any(s => s.Id == i.CurrentProjectId)));
+    [JsonIgnore] public int PendingProjectCount => IncludedProjects.Count(p => !Specifications.Any(s => s.Id == p.Id));
     [JsonIgnore] public decimal CuttingTotal => ActiveSpecifications.Sum(spec => spec.Current.Calculation.TotalCost);
 }
 
@@ -106,7 +111,7 @@ public sealed record WorkflowWorkspace(int SchemaVersion, long Version, Employee
     public WorkflowMachine[] Machines { get; init; } = [];
     public WorkflowPriceSource? PriceSource { get; init; }
     public string? ProjectRoot { get; init; }
-    public const int CurrentSchema = 15;
+    public const int CurrentSchema = 16;
     public static WorkflowWorkspace Empty => new(CurrentSchema, 0, [], [], [], []) { Machines = WorkflowMachine.Defaults() };
 
     public void Validate()

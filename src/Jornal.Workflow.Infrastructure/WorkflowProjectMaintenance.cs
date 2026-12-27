@@ -2,7 +2,7 @@ using Jornal.Workflow.Core;
 
 namespace Jornal.Workflow.Infrastructure;
 
-public enum ProjectFileFailureKind { Busy, AccessDenied, Missing, Collision, Unsafe, Incomplete, Unavailable }
+public enum ProjectFileFailureKind { Busy, AccessDenied, Missing, Collision, Unsafe, Incomplete, Unavailable, Filled }
 
 public sealed class ProjectFileFailure(ProjectFileFailureKind kind, string message, string path, Exception? inner = null)
     : Exception(message, inner)
@@ -44,13 +44,13 @@ public sealed class WorkflowProjectMaintenance(IWorkflowWorkspaceStore store, Ac
             var actual = LocateNative(folder, project, plan);
             var renamedFile = Path.Combine(folder, Path.GetFileName(plan.NativePath));
             ValidateNative(folder, actual, project.Id);
-            if (!actual.Equals(renamedFile, Comparison) && Path.Exists(renamedFile))
-                throw new ProjectFileFailure(ProjectFileFailureKind.Collision,
-                    $"В папке проекта уже есть «{Path.GetFileName(renamedFile)}». Освободите это имя и повторите изменение.", renamedFile);
             // Windows cannot rename a directory containing our own open file handle.
             // Protect the empty file through intent/file rename, then close it before moving the directory.
-            using (var nativeLease = OpenEmpty(actual, folder))
+            using (var nativeLease = OpenEmpty(actual, folder, allowReplacement: project.Rename is null))
             {
+                if (!actual.Equals(renamedFile, Comparison) && Path.Exists(renamedFile))
+                    throw new ProjectFileFailure(ProjectFileFailureKind.Collision,
+                        $"В папке проекта уже есть «{Path.GetFileName(renamedFile)}». Освободите это имя и повторите изменение.", renamedFile);
                 token.ThrowIfCancellationRequested();
                 if (project.Rename is null)
                 {
@@ -96,12 +96,14 @@ public sealed class WorkflowProjectMaintenance(IWorkflowWorkspaceStore store, Ac
         }
     }
 
-    private static FileStream OpenEmpty(string path, string folder)
+    private static FileStream OpenEmpty(string path, string folder, bool allowReplacement = false)
     {
         var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Delete);
         try
         {
-            if (stream.Length != 0) throw Unsafe("Файл проекта уже заполнен. Для переделки создайте другой вариант.", folder);
+            if (stream.Length != 0)
+                throw new ProjectFileFailure(allowReplacement ? ProjectFileFailureKind.Filled : ProjectFileFailureKind.Unsafe,
+                    "Файл проекта уже заполнен.", folder);
             return stream;
         }
         catch { stream.Dispose(); throw; }

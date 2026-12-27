@@ -39,7 +39,7 @@ public static class WorkflowMapSigning
         Func<CancellationToken, Task> validate, CancellationToken token = default, IWorkflowWordMapEditor? word = null, IProgress<string>? progress = null,
         IProgress<WorkflowShopProgress>? details = null)
     {
-        var included = order.Items.Where(i => i.IsIncluded && order.ActiveProjects.Any(p => p.Id == i.CurrentProjectId)).Select(i => i.CurrentProjectId).ToHashSet();
+        var included = order.IncludedProjects.Select(p => p.Id).ToHashSet();
         if (selections.Length != included.Count || !included.SetEquals(selections.Select(s => s.Project.Project.Id)) ||
             selections.Any(s => s.Project.Project != order.ActiveProjects.Single(p => p.Id == s.Project.Project.Id) || !s.Files.Any(f => f.Kind == ShopFileKind.Map)))
             throw new WorkflowValidationException("Состав заявки изменился. Обновите подбор перед подписанием.");
@@ -53,9 +53,7 @@ public static class WorkflowMapSigning
     {
         if (order.IsDeleted || order.HasProjectRename) throw new WorkflowValidationException("Восстановите заявку или завершите переименование проекта.");
         var projects = projectId is { } id ? order.ActiveProjects.Where(p => p.Id == id).ToArray() :
-            // A trashed position keeps its inclusion flag for restoration, but has no active variants.
-            order.Items.Where(i => i.IsIncluded && order.ActiveProjects.Any(p => p.ItemId == i.Id))
-                .OrderBy(i => i.Number).Select(i => order.ActiveProjects.Single(p => p.Id == i.CurrentProjectId)).ToArray();
+            order.IncludedProjects.ToArray();
         if (projects.Length == 0) throw new WorkflowValidationException("Добавьте или включите проект в состав заявки.");
         var results = new List<MapSigningResult>(); string? wordUnavailable = null;
         var needsAttention = false;

@@ -1,5 +1,16 @@
 namespace Jornal.Workflow.Core;
 
+public sealed record WorkflowProjectReplacementSource(CuttingProject Project, SpecificationState? Calculation, bool Included)
+{
+    public static WorkflowProjectReplacementSource Capture(WorkflowOrder order, CuttingProject project) => new(
+        project with { ShopHandoff = null },
+        order.Specifications.SingleOrDefault(s => s.Id == project.Id)?.Current,
+        order.IncludedProjects.Any(p => p.Id == project.Id));
+
+    public bool Matches(WorkflowOrder order) =>
+        order.ActiveProjects.SingleOrDefault(p => p.Id == Project.Id) is { } current && Capture(order, current) == this;
+}
+
 public static partial class WorkflowProjects
 {
     public static ProjectRename ProposeRename(CuttingProject project, WorkflowMachine machine, decimal thickness,
@@ -72,6 +83,45 @@ public static partial class WorkflowProjects
         return Replace(book, order, project with { Rename = null }, DateTimeOffset.UtcNow);
     }
 
+    public static WorkflowWorkspace ReplaceProject(WorkflowWorkspace book, Guid orderId, long version,
+        WorkflowProjectReplacementSource expected, CuttingProject prepared, Guid actor, DateTimeOffset at)
+    {
+        var order = WorkflowChanges.RequireActiveOrder(book, orderId, version);
+        Actor(book, actor);
+        if (order.Projects.SingleOrDefault(p => p.Id == prepared.Id) is { } saved)
+        {
+            if (saved.ItemId == expected.Project.ItemId) return book;
+            throw new WorkflowConflictException();
+        }
+        if (!expected.Matches(order) || prepared.ItemId != expected.Project.ItemId || prepared.Id == expected.Project.Id ||
+            prepared.IsDeleted || prepared.Rename is not null || prepared.ShopHandoff is not null ||
+            string.IsNullOrWhiteSpace(prepared.NativePath))
+            throw new WorkflowConflictException();
+
+        var old = order.ActiveProjects.Single(p => p.Id == expected.Project.Id);
+        var item = order.Items.Single(i => i.Id == old.ItemId);
+        var next = order with
+        {
+            Version = order.Version + 1,
+            UpdatedAt = at,
+            Items = item.CurrentProjectId == old.Id
+                ? order.Items.Select(i => i.Id == item.Id ? i with { CurrentProjectId = prepared.Id } : i).ToArray()
+                : order.Items,
+            Projects = [.. order.Projects.Select(p => p.Id == old.Id ? old with
+            {
+                DeletedAt = at,
+                DeletedBy = actor,
+                Inclusion = old.Inclusion == ProjectInclusion.Included ? ProjectInclusion.Excluded : old.Inclusion
+            } : p), prepared with
+            {
+                Variant = order.Projects.Where(p => p.ItemId == old.ItemId).Max(p => p.Variant) + 1,
+                Inclusion = old.Inclusion
+            }]
+        };
+        Validate(next, book.Machines);
+        return book with { Orders = book.Orders.Select(o => o.Id == orderId ? next : o).ToArray() };
+    }
+
     public static WorkflowWorkspace SetTrash(WorkflowWorkspace book, Guid orderId, long version, Guid projectId,
         bool deleted, Guid actor, DateTimeOffset at)
     {
@@ -79,22 +129,35 @@ public static partial class WorkflowProjects
         Actor(book, actor);
         var project = order.Projects.Single(p => p.Id == projectId);
         if (project.IsDeleted == deleted) return book;
-        // Keep the selected ID: deleting it must never silently select a different calculation.
-        return Replace(book, order, project with { DeletedAt = deleted ? at : null, DeletedBy = deleted ? actor : null }, at);
+        var changed = project with { DeletedAt = deleted ? at : null, DeletedBy = deleted ? actor : null };
+        if (!deleted && order.Projects.Any(p => p.ItemId == project.ItemId && p.Id != project.Id))
+        {
+            var item = order.Items.Single(i => i.Id == project.ItemId);
+            if (changed.IsIncludedIn(item))
+                return SaveInclusion(book, order, changed, item, false, at);
+        }
+        return Replace(book, order, changed, at);
     }
 
-    public static WorkflowWorkspace SetIncluded(WorkflowWorkspace book, Guid orderId, long version, Guid itemId,
+    public static WorkflowWorkspace SetIncluded(WorkflowWorkspace book, Guid orderId, long version, Guid projectId,
         bool included, Guid actor, DateTimeOffset at)
     {
         var order = WorkflowChanges.RequireActiveOrder(book, orderId, version); Actor(book, actor);
-        var item = order.Items.Single(i => i.Id == itemId);
-        if (item.IsIncluded == included) return book;
-        var next = order with
-        {
-            Items = order.Items.Select(i => i.Id == itemId ? i with { IsIncluded = included } : i).ToArray(),
-            Version = order.Version + 1, UpdatedAt = at
-        };
-        return book with { Orders = book.Orders.Select(o => o.Id == order.Id ? next : o).ToArray() };
+        var project = order.ActiveProjects.SingleOrDefault(p => p.Id == projectId)
+            ?? throw new WorkflowValidationException("Проект недоступен. Обновите заявку.");
+        var item = order.Items.Single(i => i.Id == project.ItemId);
+        return project.IsIncludedIn(item) == included ? book : SaveInclusion(book, order, project, item, included, at);
+    }
+
+    private static WorkflowWorkspace SaveInclusion(WorkflowWorkspace book, WorkflowOrder order, CuttingProject project,
+        WorkflowOrderItem item, bool included, DateTimeOffset at)
+    {
+        // The legacy flag affects only its selected project, even when other variants have explicit membership.
+        if (project.Inclusion != ProjectInclusion.Inherited || item.CurrentProjectId != project.Id)
+            return Replace(book, order, project with { Inclusion = included ? ProjectInclusion.Included : ProjectInclusion.Excluded }, at);
+
+        var changed = order with { Items = order.Items.Select(i => i.Id == item.Id ? i with { IsIncluded = included } : i).ToArray() };
+        return Replace(book, changed, project, at);
     }
 
     private static void Actor(WorkflowWorkspace book, Guid actor)

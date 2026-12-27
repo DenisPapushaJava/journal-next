@@ -247,7 +247,7 @@ public partial class WorkflowWindow : Window
     private async void OnCopyResult(object? sender, RoutedEventArgs e)
     {
         if (Model is { CanCopyResult: true } model && OwnedWindows.Count == 0)
-            await model.CopyResultAsync(new WindowResultClipboard(WriteResultClipboardAsync));
+            await model.CopyResultAsync(new WindowResultClipboard(WriteResultClipboardAsync), draft => ReviewLetterAsync(model, draft));
     }
     private async void OnOpenFolder(object? sender, RoutedEventArgs e)
     {

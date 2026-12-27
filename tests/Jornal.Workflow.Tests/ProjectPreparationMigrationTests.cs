@@ -16,9 +16,16 @@ public sealed class ProjectPreparationMigrationTests
         f.Model.SelectedDraft!.Comment = "Сохранённая правка"; f.Model.SelectedDraft.HasBending = true;
         await f.Model.SaveSpecificationCommand.ExecuteAsync(null); Assert.Null(f.Model.Error);
         var alternative = await f.AddAsync("Плазма", redo: true);
+        await f.Model.SetProjectIncludedAsync(alternative.Id, true);
         await ProjectFixture.WriteAsync(alternative, 20000); await f.AcceptAsync();
         await f.AddAsync(); // A separate project without a report must remain uncalculated.
         var before = await f.Store.ReadAsync(TestContext.Current.CancellationToken);
+        var saved = before.Orders.Single();
+        // An older version could save the alternative's calculation without selecting it.
+        before = before with { Orders = [saved with
+        {
+            Projects = saved.Projects.Select(p => p.Id == alternative.Id ? p with { Inclusion = ProjectInclusion.Inherited } : p).ToArray()
+        }] };
         var legacy = WorkflowTestData.LegacyJson(before, 3);
         foreach (var project in legacy["Orders"]![0]!["Projects"]!.AsArray())
         {

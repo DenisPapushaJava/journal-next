@@ -29,7 +29,7 @@ internal sealed class OfficeOrderPilot(string? databasePath, byte[] draftHash, I
 
         try
         {
-            var saved = await new WorkflowMdbStore(databasePath, transport).ImportEmptyOrderAsync(draft.Id,
+            var saved = await WorkflowMdbStore.OpenOnOfficeServer(databasePath, transport).ImportEmptyOrderAsync(draft.Id,
                 draft.Manager, draft.Customer, draft.Technologist, draft.CreatedAt, token);
             return Results.Ok(new { saved.Id, Number = saved.ReferenceNumber });
         }
