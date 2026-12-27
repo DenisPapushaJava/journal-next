@@ -54,10 +54,11 @@ public sealed class WorkflowTaskTextFreshnessTests
     public async Task AnotherVariantWithTheSameLinesDoesNotRequireReviewOfManualText()
     {
         using var f = new ProjectFixture(); var first = await Ready(f); var text = f.Model.CuttingTaskText + "Ручная пометка"; f.Model.CuttingTaskText = text;
-        var next = await f.AddAsync(redo: true); await ProjectFixture.WriteAsync(next, 20000); await f.AcceptAsync();
-        f.Model.SelectedProject = f.Model.Projects.Single(p => p.Project.Id == next.Id);
-        await f.Model.SelectProjectForTotalCommand.ExecuteAsync(null); Assert.Null(f.Model.Error); await Calculate(f);
-        Assert.NotEqual(first.Id, f.Model.SelectedOrder!.Order.Items.Single().CurrentProjectId);
+        var next = await f.AddAsync(redo: true); await ProjectFixture.WriteAsync(next, 20000);
+        await f.Model.SetProjectIncludedAsync(first.Id, false);
+        await f.Model.SetProjectIncludedAsync(next.Id, true);
+        Assert.Null(f.Model.Error); await Calculate(f);
+        Assert.Equal(next.Id, Assert.Single(f.Model.SelectedOrder!.Order.IncludedProjects).Id);
         Assert.Equal(text, f.Model.CuttingTaskText); Assert.False(f.Model.IsCuttingTaskTextStale); Assert.True(f.Model.CanSendToWork, f.Model.SendToWorkHint);
     }
 

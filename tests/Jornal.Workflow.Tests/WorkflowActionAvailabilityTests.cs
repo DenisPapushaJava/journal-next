@@ -116,9 +116,10 @@ public sealed class WorkflowActionAvailabilityTests
         f.Model.ResultText = ""; Assert.False(f.Model.CanOpenResult);
         await f.Model.SetProjectIncludedAsync(first.Id, true); Assert.True(f.Model.CanGenerateResult);
         f.Model.SelectedProject = f.Model.Projects.Single(p => p.Project.Id == first.Id);
-        await f.AddAsync(redo: true); Assert.False(f.Model.CanGenerateResult); Assert.Contains("вариант", f.Model.GenerateResultHint);
-        f.Model.SelectedProject = f.Model.Projects.Single(p => p.Project.Id == first.Id);
-        await f.Model.SelectProjectForTotalCommand.ExecuteAsync(null); Assert.True(f.Model.CanGenerateResult); Assert.True(f.Model.CanSendToWork);
+        var reserve = await f.AddAsync(redo: true);
+        Assert.True(f.Model.CanGenerateResult); Assert.True(f.Model.CanSendToWork);
+        Assert.True(f.Model.Projects.Single(p => p.Project.Id == first.Id).IsIncluded);
+        Assert.False(f.Model.Projects.Single(p => p.Project.Id == reserve.Id).IsIncluded);
         var employee = f.Model.CurrentEmployee; f.Model.CurrentEmployee = null;
         Assert.True(f.Model.CanGenerateResult); Assert.False(f.Model.CanSendToWork); Assert.False(f.Model.CanLoadReports); Assert.False(f.Model.CanStartNewOrder); Assert.Contains("Технолог", f.Model.SendToWorkHint);
         f.Model.CurrentEmployee = employee; Assert.True(f.Model.CanSendToWork);

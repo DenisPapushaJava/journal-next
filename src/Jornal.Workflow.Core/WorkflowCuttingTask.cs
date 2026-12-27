@@ -33,18 +33,12 @@ public static class WorkflowCuttingTask
         if (manager.Length == 0 || customer.Length == 0)
             return Block("Проверьте менеджера и заказчика заявки.", CuttingTaskTarget.Header);
 
-        var projects = order.ActiveProjects.ToLookup(p => p.ItemId);
         var saved = order.Specifications.ToDictionary(s => s.Id);
-        foreach (var item in order.Items.Where(i => i.IsIncluded).OrderBy(i => i.Number))
+        foreach (var project in order.IncludedProjects)
         {
-            var variants = projects[item.Id].OrderByDescending(p => p.Variant).ToArray();
-            if (variants.Length == 0) continue;
-            var current = variants.SingleOrDefault(p => p.Id == item.CurrentProjectId);
-            if (current is null || variants[0].Variant > item.ReviewedThroughVariant)
-                return Block($"Позиция {item.Number}: выберите актуальный вариант проекта «{variants[0].Name}».", CuttingTaskTarget.Project, variants[0].Id);
-            if (!saved.ContainsKey(current.Id))
-                return Block($"Проект «{current.Name}»: загрузите спецификацию и сохраните расчёт.", CuttingTaskTarget.Project, current.Id,
-                    $"Нужен расчёт {current.ThicknessMm.ToString("0.############################", Culture)} мм");
+            if (!saved.ContainsKey(project.Id))
+                return Block($"Проект «{project.Name}»: загрузите спецификацию и сохраните расчёт.", CuttingTaskTarget.Project, project.Id,
+                    $"Нужен расчёт {project.ThicknessMm.ToString("0.############################", Culture)} мм");
         }
 
         var specifications = order.ActiveSpecifications.ToArray();

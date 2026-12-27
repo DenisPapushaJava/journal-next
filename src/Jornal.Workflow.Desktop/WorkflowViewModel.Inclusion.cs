@@ -4,7 +4,7 @@ using Jornal.Workflow.Infrastructure;
 
 namespace Jornal.Workflow.Desktop;
 
-internal sealed record WorkflowInclusionWrite(Guid OrderId, long Version, Guid ItemId, bool Included, Guid ActorId, DateTimeOffset At);
+internal sealed record WorkflowInclusionWrite(Guid OrderId, long Version, Guid ProjectId, bool Included, Guid ActorId, DateTimeOffset At);
 
 public partial class WorkflowViewModel
 {
@@ -20,15 +20,15 @@ public partial class WorkflowViewModel
         var project = order.Projects.SingleOrDefault(p => p.Id == projectId);
         if (project is null) { Error = "Проект не найден. Обновите заявку."; return; }
         if (project.IsDeleted) { Error = "Сначала восстановите проект из корзины."; return; }
-        if (order.Items.Single(i => i.Id == project.ItemId).IsIncluded == included) return;
+        if (order.IncludedProjects.Any(p => p.Id == projectId) == included) return;
         _savingProjectInclusion = true;
-        foreach (var row in Projects) row.SetInclusionWritePending(true, row.Project.ItemId == project.ItemId ? included : null);
+        foreach (var row in Projects) row.SetInclusionWritePending(true, row.Project.Id == projectId ? included : null);
         NotifyInclusionBusy();
         try
         {
             await RunAsync(async () =>
             {
-                var request = new WorkflowInclusionWrite(order.Id, CardVersion, project.ItemId, included, ActorId(), DateTimeOffset.UtcNow);
+                var request = new WorkflowInclusionWrite(order.Id, CardVersion, projectId, included, ActorId(), DateTimeOffset.UtcNow);
                 var book = await (_inclusionWriter?.Invoke(request) ?? WriteInclusionAsync(request));
                 ApplyInclusionSnapshot(book, order.Id);
             }, "Не удалось подтвердить изменение состава. Обновите журнал перед повтором; автоматического повтора нет.", projectInclusion: true);
@@ -43,7 +43,7 @@ public partial class WorkflowViewModel
 
     private Task<WorkflowWorkspace> WriteInclusionAsync(WorkflowInclusionWrite request) =>
         _store.WriteOrderAsync(request.OrderId, request.Version, w => WorkflowProjects.SetIncluded(w, request.OrderId,
-            request.Version, request.ItemId, request.Included, request.ActorId, request.At));
+            request.Version, request.ProjectId, request.Included, request.ActorId, request.At));
 
     private void NotifyInclusionBusy()
     {
@@ -61,8 +61,10 @@ public partial class WorkflowViewModel
         {
             var order = book.Orders.Single(o => o.Id == orderId);
             _loadedOrderVersion = order.Version; _loadedOrderSnapshot = order;
-            var inclusion = order.Items.ToDictionary(i => i.Id, i => i.IsIncluded);
-            foreach (var row in Projects.Where(p => !p.IsLegacyCalculation)) row.ApplyIncluded(inclusion[row.Project.ItemId]);
+            var inclusion = order.IncludedProjects.Select(p => p.Id).ToHashSet();
+            var savedProjects = order.Projects.ToDictionary(p => p.Id);
+            foreach (var row in Projects.Where(p => !p.IsLegacyCalculation))
+                row.ApplyIncluded(savedProjects[row.Project.Id], inclusion.Contains(row.Project.Id));
             // Specifications have not changed. Keep their objects, selection and local input.
             MarkResultStale(); NotifyOrder();
         }

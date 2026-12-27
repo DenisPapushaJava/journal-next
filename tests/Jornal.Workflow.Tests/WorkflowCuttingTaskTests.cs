@@ -58,7 +58,7 @@ public sealed class WorkflowCuttingTaskTests
     }
 
     [Fact]
-    public void IncludedCurrentProjectsOnlyAndUnreviewedVariantBlocksWholeMessage()
+    public void IncludedCurrentProjectsOnlyAndUnusedVariantDoesNotBlockMessage()
     {
         var (book, order) = Sample(); var a = Spec(book, 4); var b = Spec(book, 6, "Плазма"); var c = Spec(book, 8); var d = Spec(book, 12);
         CuttingProject P(WorkflowSpecification s, Guid item, int variant = 1) => new(s.Id, item, variant, s.Current.Parameters.MachineId,
@@ -66,7 +66,8 @@ public sealed class WorkflowCuttingTaskTests
         var item = Guid.NewGuid(); var excluded = Guid.NewGuid(); var deleted = Guid.NewGuid();
         order = order with { Specifications = [a, b, c, d], Projects = [P(a, item), P(b, item, 2), P(c, excluded), P(d, deleted) with { DeletedAt = At, DeletedBy = book.Employees[0].Id }],
             Items = [new(item, 1, a.Id), new(excluded, 2, c.Id) { IsIncluded = false }, new(deleted, 3, d.Id)] };
-        var preview = Prepare(book, order); Assert.False(preview.IsReady); Assert.Equal(b.Id, preview.Problem!.ProjectId);
+        var preview = Prepare(book, order); Assert.True(preview.IsReady);
+        Assert.Equal("9337  Юрченко (ЗПТО)\n\n4 мм Ст3   на Лазер\n\n", preview.Text);
         order = order with { Items = order.Items.Select(i => i.Id == item ? i with { CurrentProjectId = b.Id, ReviewedThroughVariant = 2 } : i).ToArray() };
         preview = Prepare(book, order); Assert.True(preview.IsReady);
         Assert.Equal("9337  Юрченко (ЗПТО)\n\n6 мм Ст3   на Плазму\n\n", preview.Text);

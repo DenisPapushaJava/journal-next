@@ -26,7 +26,7 @@ internal sealed class OfficeWorkSessions(IDataProtectionProvider provider, byte[
         _protector.Protect($"{database:N}{employee:N}", TimeSpan.FromDays(30));
 
     internal string CreateStorage(Guid database) =>
-        "storage." + _protector.Protect(database.ToString("N"), TimeSpan.FromDays(30));
+        "storage." + _protector.Protect(database.ToString("N"));
 
     internal bool TryReadStorage(string credential, out Guid database)
     {
@@ -79,10 +79,11 @@ internal sealed class OfficeWorkSessions(IDataProtectionProvider provider, byte[
         var (snapshot, state) = await journal.ReadTechnologistsAsync(database, token);
         if (snapshot?.OfficeTechnologists is not { } people) return (null, Unavailable(state));
         var technologist = people.SingleOrDefault(person => person.Id == employee);
+        var canWriteSchema = snapshot.OfficeSchemaVersion is >= WorkflowMdbSchema.PlannedBendingVersion;
         return technologist is null
             ? (null, Results.Json(new { error = "technologist-unavailable" }, statusCode: 403))
-            : (new(database, technologist, allowWrites && snapshot.OfficeSchemaIsCurrent == true,
-                ReadOnlyReason: snapshot.OfficeSchemaIsCurrent != true ? "schema-outdated" : allowWrites ? null : "writes-disabled"), null);
+            : (new(database, technologist, allowWrites && canWriteSchema,
+                ReadOnlyReason: !canWriteSchema ? "schema-outdated" : allowWrites ? null : "writes-disabled"), null);
     }
 
     private static IResult Unavailable(string state) =>

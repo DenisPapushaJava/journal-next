@@ -27,8 +27,7 @@ public partial class WorkflowViewModel
         CalculationTarget.CompareOfficeReport => "Сравнить версии", CalculationTarget.OfficeDraft => "Проверить черновик", _ => ""
     } : "";
 
-    private HashSet<Guid> CalculationProjectIds(WorkflowOrder order) => order.Items.Where(i => i.IsIncluded)
-        .Select(i => i.CurrentProjectId).OfType<Guid>()
+    private HashSet<Guid> CalculationProjectIds(WorkflowOrder order) => order.IncludedProjects.Select(p => p.Id)
         .Concat(order.ActiveSpecifications.Where(s => !order.Projects.Any(p => p.Id == s.Id)).Select(s => s.Id)).ToHashSet();
 
     private bool CheckCalculationInputs(bool allowOfficeDraftRecovery = false)
@@ -41,10 +40,12 @@ public partial class WorkflowViewModel
             (string.IsNullOrWhiteSpace(Blcb) ? null : Blcb.Trim()) != original.Blcb)) { SetCalculationNotice("Сохраните или отмените изменения реквизитов.", CalculationTarget.Header); return false; }
         if (IsPlanning) { SetCalculationNotice("Создайте проект или отмените ввод его параметров.", CalculationTarget.Project); return false; }
         if (order.HasProjectRename) { SetCalculationNotice("Завершите изменение параметров проекта.", CalculationTarget.Project, order.Projects.First(p => p.Rename is not null).Id); return false; }
-        if (HasUnselectedVariant) { SetCalculationNotice("Выберите актуальный вариант включённого проекта.", CalculationTarget.Project,
-            order.ActiveProjects.FirstOrDefault(p => order.Items.Any(i => i.Id == p.ItemId && i.IsIncluded && p.Variant > i.ReviewedThroughVariant))?.Id); return false; }
         var ids = CalculationProjectIds(order);
-        if (ids.Count == 0) { SetCalculationNotice("Добавьте или включите проект в состав заявки.", CalculationTarget.Project); return false; }
+        if (ids.Count == 0)
+        {
+            SetCalculationNotice("Добавьте проект или отметьте «Учитывать» в нужной строке.", CalculationTarget.Project);
+            return false;
+        }
         return true;
     }
 

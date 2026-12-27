@@ -79,6 +79,7 @@ public partial class WorkflowViewModel
         PlanMachine = _workspace.Machines.SingleOrDefault(machine => machine.Id == pending.MachineId);
         PlanThickness = SpecificationDraft.N(pending.ThicknessMm);
         PlanHasBending = pending.HasPlannedBending;
+        PlanHasChamfer = pending.HasPlannedChamfer;
         IsPlanning = true;
         OnPropertyChanged(nameof(PlanTitle));
     }
@@ -94,7 +95,8 @@ public partial class WorkflowViewModel
             _workspace = await _store.ReadAsync();
             target = RequireOfficeProjectOrder(order.Id);
         }
-        else if (pending is not null || PlanHasBending && OfficeSchemaNeedsBendingUpgrade)
+        else if (pending is not null || PlanHasBending && OfficeSchemaNeedsBendingUpgrade ||
+            PlanHasChamfer && OfficeSchemaNeedsChamferUpgrade)
             target = await ReadOfficeProjectOrderAsync(order.Id);
         if (pending is not null && target.Projects.SingleOrDefault(project => project.Id == pending.ProjectId) is { } saved)
         {
@@ -107,7 +109,7 @@ public partial class WorkflowViewModel
         var machine = PlanMachine ?? throw new WorkflowValidationException("Выберите станок.");
         var thickness = SpecificationDraft.Decimal(PlanThickness, "толщину");
         if (pending is not null && (pending.MachineId != machine.Id || pending.ThicknessMm != thickness ||
-            pending.ItemId != _redoItem || pending.HasPlannedBending != PlanHasBending))
+            pending.ItemId != _redoItem || pending.HasPlannedBending != PlanHasBending || pending.HasPlannedChamfer != PlanHasChamfer))
         {
             ShowOfficeProjectForm(pending);
             Error = "Восстановлены параметры незавершённого проекта. Нажмите «Создать проект», чтобы продолжить.";
@@ -116,7 +118,8 @@ public partial class WorkflowViewModel
         if (_redoItem is { } item && !target.ActiveProjects.Any(project => project.ItemId == item))
             throw new WorkflowValidationException("Исходная позиция находится в корзине. Восстановите её перед созданием варианта.");
 
-        var request = pending ?? new(Guid.NewGuid(), target.Version, actor, machine.Id, thickness, _redoItem, PlanHasBending);
+        var request = pending ?? new(Guid.NewGuid(), target.Version, actor, machine.Id, thickness, _redoItem, PlanHasBending)
+        { HasPlannedChamfer = PlanHasChamfer };
         try
         {
             var prepared = await PrepareOfficeProjectAsync(remote, order.Id, request with { OrderVersion = target.Version }, pending is not null);
@@ -146,6 +149,8 @@ public partial class WorkflowViewModel
     {
         if (request.HasPlannedBending && OfficeSchemaNeedsBendingUpgrade)
             throw new WorkflowValidationException("Для отметки гибки до расчёта откройте MDB в обновлённых «Заявках» на рабочем ПК.");
+        if (request.HasPlannedChamfer && OfficeSchemaNeedsChamferUpgrade)
+            throw new WorkflowValidationException(WorkflowMdbStore.PlannedChamferUpgradeMessage);
 
         try
         {
@@ -171,6 +176,9 @@ public partial class WorkflowViewModel
 
     private bool OfficeSchemaNeedsBendingUpgrade =>
         _store is WorkflowMdbStore { OfficeSchemaVersion: < WorkflowMdbSchema.PlannedBendingVersion };
+
+    private bool OfficeSchemaNeedsChamferUpgrade =>
+        _store is WorkflowMdbStore { OfficeSchemaVersion: < WorkflowMdbSchema.PlannedChamferVersion };
 
     private void ClearRejectedOfficeProject(WorkflowOfficeStorageClient remote, Guid order, Guid actor)
     {

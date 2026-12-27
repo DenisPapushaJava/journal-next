@@ -31,8 +31,10 @@ public sealed class WorkflowReviewRegressionTests
         var read = WorkflowMdbMapping.Orders(WorkflowMdbMapping.Flatten(book)).Single(); var project = read.Projects.Single();
         var plan = WorkflowProjects.ProposeRename(project, book.Machines[0], 8, order.TechnologistId, at);
         Assert.Equal(WorkflowProjectNames.Name(book.Machines[0], 8, at), plan.Name);
-        var editor = new WorkflowProjectEditorViewModel(new WorkflowMdbStore(Path.Combine(Path.GetTempPath(), "preview.mdb")),
-            book with { Orders = [read] }, order.Id, project.Id, order.TechnologistId, _ => { });
+        var store = new WorkflowMdbStore(Path.Combine(Path.GetTempPath(), "preview.mdb"));
+        var replacement = new WorkflowProjectReplacement(store, null, Path.GetTempPath(), order.Id, project.Id, order.TechnologistId);
+        var editor = new WorkflowProjectEditorViewModel(store, book with { Orders = [read] }, read, project,
+            order.TechnologistId, (_, _) => { }, replacement, false, false);
         editor.Thickness = "8"; Assert.Equal(plan.Name, editor.PreviewName);
     }
     [Fact]

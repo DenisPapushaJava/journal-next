@@ -57,6 +57,8 @@ public sealed partial class WorkflowMdbDatabase
         var metadata = ReadMetadata(session, request.DatabaseId, allowEarlierSchema: request.OfficeSchema6);
         if (request.OfficeSchema6 && metadata.SchemaVersion < 6)
             throw new WorkflowValidationException("Для удалённого хранения нужна MDB схемы 6 или новее.");
+        if (request.OfficeSchema6 && metadata.SchemaVersion >= WorkflowMdbSchema.ProjectInclusionVersion && !request.SupportsProjectInclusion)
+            throw new WorkflowValidationException("Обновите «Заявки» на этом компьютере, чтобы работать с новой схемой офисной базы.");
         session.SchemaVersion = metadata.SchemaVersion;
         return metadata;
     }

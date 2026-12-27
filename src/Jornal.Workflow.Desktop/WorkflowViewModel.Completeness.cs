@@ -7,29 +7,19 @@ public partial class WorkflowViewModel
     private enum ProjectWork { Ready, Waiting, Review }
     private sealed record ProjectProgress(Guid ProjectId, ProjectWork Work);
 
-    // One entry per included position. Other variants and trashed projects do not
-    // inflate the denominator; file changes are known only after an explicit scan.
     private ProjectProgress[] ProjectProgressItems()
     {
         if (CurrentOrder is not { } order) return [];
-        var projects = order.ActiveProjects.ToLookup(p => p.ItemId);
+        var savedIds = order.Specifications.Select(s => s.Id).ToHashSet();
         var drafts = Drafts.ToDictionary(d => d.Id);
         var reports = CurrentReportReview?.Candidates.ToDictionary(c => c.Project.Id);
         var result = new List<ProjectProgress>();
-        foreach (var item in order.Items.Where(i => i.IsIncluded).OrderBy(i => i.Number))
+        foreach (var project in order.IncludedProjects)
         {
-            var variants = projects[item.Id].OrderByDescending(p => p.Variant).ToArray();
-            if (variants.Length == 0) continue;
-            var current = variants.SingleOrDefault(p => p.Id == item.CurrentProjectId);
-            var project = current ?? variants[0];
-            var saved = order.Specifications.SingleOrDefault(s => s.Id == project.Id);
-            var changed = variants.FirstOrDefault(p => p.Rename is not null ||
-                drafts.GetValueOrDefault(p.Id)?.IsDirty == true ||
-                reports?.GetValueOrDefault(p.Id)?.NeedsAttention == true);
-            if (changed is not null) result.Add(new(changed.Id, ProjectWork.Review));
-            else if (current is null || variants[0].Variant > item.ReviewedThroughVariant)
-                result.Add(new(variants[0].Id, ProjectWork.Review));
-            else result.Add(new(project.Id, saved is null ? ProjectWork.Waiting : ProjectWork.Ready));
+            var needsReview = project.Rename is not null || drafts.GetValueOrDefault(project.Id)?.IsDirty == true ||
+                reports?.GetValueOrDefault(project.Id)?.NeedsAttention == true;
+            result.Add(new(project.Id, needsReview ? ProjectWork.Review :
+                savedIds.Contains(project.Id) ? ProjectWork.Ready : ProjectWork.Waiting));
         }
         foreach (var saved in order.Specifications.Where(s => !order.Projects.Any(p => p.Id == s.Id)))
             result.Add(new(saved.Id, drafts.GetValueOrDefault(saved.Id)?.IsDirty == true ? ProjectWork.Review : ProjectWork.Ready));

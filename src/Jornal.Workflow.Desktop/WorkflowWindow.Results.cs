@@ -55,7 +55,7 @@ public partial class WorkflowWindow
     private async void OnGenerateResult(object? sender, RoutedEventArgs e)
     {
         if (Model is not { CanGenerateResult: true } model || OwnedWindows.Count > 0) return;
-        await GenerateResultAsync(model);
+        if (!model.KeepCurrentManualResult()) await GenerateResultAsync(model);
     }
 
     private async void OnOpenLetterAttachments(object? sender, RoutedEventArgs e)
@@ -90,13 +90,34 @@ public partial class WorkflowWindow
         try
         {
             if (model.PrepareResultGeneration() is not { } draft) return;
-            if (draft.NeedsConfirmation && !await new WorkflowResultReplaceWindow { RequestedThemeVariant = ActualThemeVariant }.ShowDialog<bool>(this)) return;
-            if (IsVisible && ReferenceEquals(Model, model) && !_lifetime.IsCancellationRequested) model.ApplyResultGeneration(draft, openResult);
+            var decision = draft.NeedsConfirmation ? await ReviewLetterAsync(model, draft) : WorkflowLetterReviewDecision.Update;
+            if (decision != WorkflowLetterReviewDecision.Cancel && CanReviewLetter(model))
+                model.ApplyResultGeneration(draft, openResult, keepManualText: decision == WorkflowLetterReviewDecision.KeepManual);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             model.SetResultFeedback("Не удалось сформировать результат. Прежний текст сохранён.", true);
             Jornal.Infrastructure.Diagnostics.AppDiagnostics.Capture(Jornal.Infrastructure.Diagnostics.DiagnosticOperation.Unexpected, ex);
+        }
+    }
+
+    private bool CanReviewLetter(WorkflowViewModel model) =>
+        IsVisible && ReferenceEquals(Model, model) && !_lifetime.IsCancellationRequested;
+
+    private async Task<WorkflowLetterReviewDecision> ReviewLetterAsync(WorkflowViewModel model, WorkflowResultGeneration draft)
+    {
+        if (!CanReviewLetter(model) || OwnedWindows.Count != 0) return WorkflowLetterReviewDecision.Cancel;
+        try
+        {
+            var window = new WorkflowResultReplaceWindow(draft) { RequestedThemeVariant = ActualThemeVariant };
+            var decision = await window.ShowDialog<WorkflowLetterReviewDecision>(this);
+            return CanReviewLetter(model) ? decision : WorkflowLetterReviewDecision.Cancel;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            model.SetResultFeedback("Не удалось открыть сверку. Ручной текст сохранён.", true);
+            Jornal.Infrastructure.Diagnostics.AppDiagnostics.Capture(Jornal.Infrastructure.Diagnostics.DiagnosticOperation.Unexpected, ex);
+            return WorkflowLetterReviewDecision.Cancel;
         }
     }
 
@@ -111,6 +132,15 @@ public partial class WorkflowWindow
     }
     private void OnDefaultResultColor(object? sender, RoutedEventArgs e)
     { if (Model is { CanEditResult: true } model) model.ResultTextColor = ResultTextStyle.DefaultColor; WorkflowResultColor.Flyout?.Hide(); WorkflowResultColor.Focus(); }
+
+    private void OnResultTextCopying(object? sender, RoutedEventArgs e)
+    {
+        if (Model is not { LetterNeedsCopyCheck: true } ||
+            sender is not TextBox { Text: { Length: > 0 } text } editor ||
+            Math.Abs(editor.SelectionEnd - editor.SelectionStart) != text.Length) return;
+        e.Handled = true;
+        OnCopyResult(sender, e);
+    }
 
     private void OnResultMenuOpened(object? sender, EventArgs e)
     {

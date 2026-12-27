@@ -128,7 +128,11 @@ public sealed partial class WorkflowOfficeStorageTests
                         : WorkflowChanges.UpdateOrder(current, latest.Id, latest.Version, latest.ManagerId, latest.TechnologistId,
                             "БЛЦБ-123456", latest.TechnologistId, DateTimeOffset.UtcNow), cancellation);
                 }
-                return await office.SendAsync(request, cancellation);
+                Assert.True(request.OfficeSchema6);
+                Assert.True(request.SupportsProjectInclusion);
+                Assert.NotEqual(WorkflowAccessOperation.Inspect, request.Operation);
+                var response = await office.SendAsync(request, cancellation);
+                return response with { OfficeSchemaVersion = WorkflowMdbSchema.PlannedBendingVersion };
             });
             var worker = new OfficeCalculationInbox(exchange, database, book.ProjectRoot!, access,
                 NullLogger<OfficeCalculationInbox>.Instance, new());

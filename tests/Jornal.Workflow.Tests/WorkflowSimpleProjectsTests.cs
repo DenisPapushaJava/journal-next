@@ -18,7 +18,7 @@ public sealed class WorkflowSimpleProjectsTests
             id, saved.Parameters, "Сохранённый расчёт", saved.DocumentDate, saved.AuthorId, DateTimeOffset.UtcNow, source), TestContext.Current.CancellationToken);
         await f.Model.ReloadCommand.ExecuteAsync(null); Assert.Null(f.Model.Error);
         var legacy = f.Model.Projects.Single(p => p.Project.Id == id); Assert.True(legacy.IsLegacyCalculation);
-        Assert.False(legacy.CanToggle); Assert.False(legacy.HasProjectActions); Assert.False(legacy.CanChooseForTotal);
+        Assert.False(legacy.CanToggle); Assert.False(legacy.HasProjectActions);
         Assert.False(legacy.CanEdit); Assert.False(legacy.CanTrash);
         Assert.Equal(f.DirectoryPath, legacy.FolderPath); Assert.Equal("Без проекта", legacy.Position);
         f.Model.SelectedProject = legacy; Assert.Equal(id, f.Model.SelectedDraft!.Id); Assert.True(f.Model.ShowProjectCalculation);

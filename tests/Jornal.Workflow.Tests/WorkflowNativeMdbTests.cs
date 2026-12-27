@@ -65,7 +65,7 @@ public sealed partial class WorkflowNativeMdbTests
             Directory.CreateDirectory(folder); var native = Path.Combine(folder, name + WorkflowProjectNames.Extension(machine));
             await File.WriteAllBytesAsync(native, [], TestContext.Current.CancellationToken);
             var project = new CuttingProject(Guid.NewGuid(), Guid.NewGuid(), 1, machine.Id, 6,
-                name, native, machine.ImportProfile, at) { HasPlannedBending = true };
+                name, native, machine.ImportProfile, at) { HasPlannedBending = true, HasPlannedChamfer = true };
             await WorkflowBendingFiles.EnsureAsync(project, TestContext.Current.CancellationToken);
             book = await store.WriteOrderAsync(order.Id, order.Version, w => WorkflowProjects.Add(w, order.Id, order.Version, project, actor, at), TestContext.Current.CancellationToken);
             order = book.Orders.Single();
@@ -77,6 +77,7 @@ public sealed partial class WorkflowNativeMdbTests
             Assert.Equal(WorkflowProjectNames.Name(machine, calculatedThickness, at), renamed.Name);
             Assert.Null(renamed.Rename); Assert.True(File.Exists(renamed.NativePath)); Assert.False(Directory.Exists(folder));
             Assert.True(renamed.HasPlannedBending);
+            Assert.True(renamed.HasPlannedChamfer);
             Assert.True(Directory.Exists(Path.Combine(Path.GetDirectoryName(renamed.NativePath!)!, WorkflowBendingFiles.FolderName)));
             var legacyComment = "Первая строка.\r\n" + new string('Я', 230);
             var parameters = new CuttingParameters(machine.Name, "Ст3", "Базовая", calculatedThickness, "1500×3000", 1, 12.3456789m, 3, null, null, 1.2m, true, legacyComment)
@@ -85,18 +86,19 @@ public sealed partial class WorkflowNativeMdbTests
             book = await store.WriteAsync(book.Version, w => WorkflowChanges.SetRate(w, rate), TestContext.Current.CancellationToken);
             var legacyToken = TestContext.Current.CancellationToken;
             var currentBeforeCalculation = await client.SendAsync(new(1, WorkflowAccessOperation.ReadOrders, path, created.DatabaseId,
-                OrderIds: [order.Id], OfficeSchema6: true), legacyToken);
-            var legacyHeader = order with { Version = order.Version + 1, Blcb = "010001", Projects = [renamed with { HasPlannedBending = false }] };
+                OrderIds: [order.Id], OfficeSchema6: true, SupportsProjectInclusion: true), legacyToken);
+            var legacyHeader = order with { Version = order.Version + 1, Blcb = "010001", Projects = [renamed with { HasPlannedBending = false, HasPlannedChamfer = false }] };
             var headerResult = await client.SendAsync(new(1, WorkflowAccessOperation.Apply, path, created.DatabaseId,
                 Patch: new(null, currentBeforeCalculation.CatalogVersion, null, [new(order.Id, order.Version, legacyHeader)]),
-                OfficeSchema6: true), legacyToken);
+                OfficeSchema6: true, SupportsProjectInclusion: true), legacyToken);
             order = Assert.Single(headerResult.Orders!);
             Assert.Equal("010001", order.Blcb);
             Assert.True(Assert.Single(order.Projects).HasPlannedBending);
+            Assert.True(Assert.Single(order.Projects).HasPlannedChamfer);
             var legacyCalculation = WorkflowChanges.SaveSpecification(book with { Orders = [order] }, order.Id, order.Version, project.Id,
                 parameters with { HasBending = false }, "native-1", new(2026, 10, 25), actor, at, null, machine.ImportProfile, rate).Orders.Single();
             var blockedCalculation = new WorkflowAccessRequest(1, WorkflowAccessOperation.Apply, path, created.DatabaseId,
-                Patch: new(null, headerResult.CatalogVersion, null, [new(order.Id, order.Version, legacyCalculation)]), OfficeSchema6: true);
+                Patch: new(null, headerResult.CatalogVersion, null, [new(order.Id, order.Version, legacyCalculation)]), OfficeSchema6: true, SupportsProjectInclusion: true);
             var clientUpdate = await Assert.ThrowsAsync<WorkflowValidationException>(() => client.SendAsync(blockedCalculation, legacyToken));
             Assert.Contains("обновите программу", clientUpdate.Message);
             Assert.Equal(headerResult.Revision, (await client.SendAsync(new(1, WorkflowAccessOperation.ReadRevision, path, created.DatabaseId), legacyToken)).Revision);
@@ -105,6 +107,7 @@ public sealed partial class WorkflowNativeMdbTests
             order = book.Orders.Single(); Assert.Equal(CuttingCalculation.Calculate(parameters, rate), order.Specifications.Single().Current.Calculation);
             Assert.True(order.Specifications.Single().Current.Parameters.HasChamfer);
             Assert.False(order.Projects.Single().HasPlannedBending);
+            Assert.False(order.Projects.Single().HasPlannedChamfer);
             book = await store.WriteOrderAsync(order.Id, order.Version, w => WorkflowChanges.UpdateOrder(w, order.Id, order.Version,
                 order.ManagerId, order.TechnologistId, "009337", actor, at), TestContext.Current.CancellationToken);
             order = book.Orders.Single();
@@ -177,7 +180,7 @@ public sealed partial class WorkflowNativeMdbTests
             File.Copy(path, remoteCopy);
             var remoteToken = TestContext.Current.CancellationToken;
             var earlier = await client.SendAsync(new(1, WorkflowAccessOperation.ReadOrders, remoteCopy, created.DatabaseId,
-                OrderIds: [refreshed.Id], OfficeSchema6: true), remoteToken);
+                OrderIds: [refreshed.Id], OfficeSchema6: true, SupportsProjectInclusion: true), remoteToken);
             var earlierOrder = Assert.Single(earlier.Orders!);
             var updated = earlierOrder with
             {
@@ -187,7 +190,7 @@ public sealed partial class WorkflowNativeMdbTests
             };
             var applied = await client.SendAsync(new(1, WorkflowAccessOperation.Apply, remoteCopy, created.DatabaseId,
                 Patch: new(null, earlier.CatalogVersion, null, [new(earlierOrder.Id, earlierOrder.Version, updated)]),
-                OfficeSchema6: true), remoteToken);
+                OfficeSchema6: true, SupportsProjectInclusion: true), remoteToken);
             Assert.Equal("1234", Assert.Single(applied.Orders!).Blcb);
             Assert.Equal("Правка из дома", Assert.Single(Assert.Single(applied.Orders!).Specifications).Current.Parameters.Comment);
             Assert.Equal(6, (await client.SendAsync(new(1, WorkflowAccessOperation.ReadOfficeRevision, remoteCopy), remoteToken)).OfficeSchemaVersion);
@@ -204,7 +207,7 @@ public sealed partial class WorkflowNativeMdbTests
             var versionSevenBytes = await File.ReadAllBytesAsync(path, remoteToken);
             await VerifyOfficeReadAsync(7, v6.Orders.Single(), versionSevenBytes);
             var v7 = await client.SendAsync(new(1, WorkflowAccessOperation.ReadOrders, path, created.DatabaseId,
-                OrderIds: [refreshed.Id], OfficeSchema6: true), remoteToken);
+                OrderIds: [refreshed.Id], OfficeSchema6: true, SupportsProjectInclusion: true), remoteToken);
             Assert.Equal(7, v7.OfficeSchemaVersion);
             Assert.False(Assert.Single(Assert.Single(v7.Orders!).Projects).HasPlannedBending);
             await store.InspectAsync(remoteToken);
@@ -235,8 +238,30 @@ public sealed partial class WorkflowNativeMdbTests
             book = await store.WriteOrderAsync(order.Id, order.Version, w => WorkflowChanges.SaveSpecification(w, order.Id, order.Version,
                 second.Id, parameters, "native-2", new(2026, 10, 25), actor, at, null, machine.ImportProfile, rate), TestContext.Current.CancellationToken);
             order = book.Orders.Single();
-            book = await store.WriteOrderAsync(order.Id, order.Version, w => WorkflowProjects.Select(w, order.Id, order.Version, second.Id, actor, at), TestContext.Current.CancellationToken);
-            order = book.Orders.Single(); Assert.Equal(second.Id, order.Items.Single().CurrentProjectId);
+            await MakeEarlierSchemaFixture(path, WorkflowMdbSchema.PlannedBendingVersion);
+            var versionEightBytes = await File.ReadAllBytesAsync(path, remoteToken);
+            var v8 = await client.SendAsync(new(1, WorkflowAccessOperation.ReadOrders, path, created.DatabaseId,
+                OrderIds: [order.Id], OfficeSchema6: true, SupportsProjectInclusion: true), remoteToken);
+            Assert.Equal(WorkflowMdbSchema.PlannedBendingVersion, v8.OfficeSchemaVersion);
+            Assert.Equal(renamed.Id, Assert.Single(Assert.Single(v8.Orders!).IncludedProjects).Id);
+            await store.InspectAsync(remoteToken);
+            Assert.Equal(versionEightBytes, await File.ReadAllBytesAsync(Assert.Single(Directory.GetFiles(directory, "*.schema-v8-*.bak")), remoteToken));
+            order = Assert.Single((await store.ReadOrderAsync(order.Id, remoteToken)).Orders);
+            Assert.Equal(renamed.Id, Assert.Single(order.IncludedProjects).Id);
+            await MakeEarlierSchemaFixture(path, WorkflowMdbSchema.ProjectInclusionVersion);
+            var versionNineBytes = await File.ReadAllBytesAsync(path, remoteToken);
+            await VerifyOfficeReadAsync(WorkflowMdbSchema.ProjectInclusionVersion, order, versionNineBytes);
+            await store.InspectAsync(remoteToken);
+            Assert.Equal(versionNineBytes, await File.ReadAllBytesAsync(Assert.Single(Directory.GetFiles(directory, "*.schema-v9-*.bak")), remoteToken));
+            var incompatible = new WorkflowAccessRequest(1, WorkflowAccessOperation.ReadOrders, path, created.DatabaseId,
+                OrderIds: [order.Id], OfficeSchema6: true);
+            var update = await Assert.ThrowsAsync<WorkflowValidationException>(() => client.SendAsync(incompatible, remoteToken));
+            Assert.Contains("Обновите", update.Message);
+
+            book = await store.WriteOrderAsync(order.Id, order.Version, w => WorkflowProjects.SetIncluded(w, order.Id, order.Version, renamed.Id, false, actor, at), TestContext.Current.CancellationToken);
+            order = book.Orders.Single();
+            book = await store.WriteOrderAsync(order.Id, order.Version, w => WorkflowProjects.SetIncluded(w, order.Id, order.Version, second.Id, true, actor, at), TestContext.Current.CancellationToken);
+            order = book.Orders.Single(); Assert.Equal(second.Id, Assert.Single(order.IncludedProjects).Id);
             Assert.Equal(second.Id, Assert.Single(order.ActiveSpecifications).Id);
             store.Query = new(Search: "заКАЗЧИК СТ3"); book = await store.ReadAsync(TestContext.Current.CancellationToken); Assert.Single(book.Orders);
             // Exercise actual Jet EXISTS/correlations, not the managed MemoryMdb filter.
@@ -256,10 +281,10 @@ public sealed partial class WorkflowNativeMdbTests
                 Query: new(outsideDay, outsideDay.AddDays(1), order.ReferenceNumber, Filter: new(WithBending: true))), TestContext.Current.CancellationToken);
             Assert.Equal(0, outside.TotalCount); Assert.Empty(outside.PageIds!);
             book = await store.WriteOrderAsync(order.Id, order.Version, w => WorkflowProjects.SetIncluded(w, order.Id, order.Version,
-                second.ItemId, false, actor, at), TestContext.Current.CancellationToken); order = book.Orders.Single();
+                second.Id, false, actor, at), TestContext.Current.CancellationToken); order = book.Orders.Single();
             await CheckFilter(new(WithBending: true), 0); await CheckFilter(new(WithChamfer: true), 0);
             book = await store.WriteOrderAsync(order.Id, order.Version, w => WorkflowProjects.SetIncluded(w, order.Id, order.Version,
-                second.ItemId, true, actor, at), TestContext.Current.CancellationToken); order = book.Orders.Single();
+                second.Id, true, actor, at), TestContext.Current.CancellationToken); order = book.Orders.Single();
             var longComment = legacyComment + "\r\n" + new string('Ж', 2_000) + "\r\nОтдельнаяПроверкаХвоста";
             var original = Assert.Single(order.ActiveSpecifications).Current;
             book = await store.WriteOrderAsync(order.Id, order.Version, w => WorkflowChanges.SaveSpecificationComment(w, order.Id, order.Version,
@@ -343,7 +368,10 @@ public sealed partial class WorkflowNativeMdbTests
         var start = new System.Diagnostics.ProcessStartInfo(powershell) { UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true, CreateNoWindow = true };
         start.Environment["WORKFLOW_SCHEMA_FIXTURE"] = path;
         start.ArgumentList.Add("-NoProfile"); start.ArgumentList.Add("-NonInteractive"); start.ArgumentList.Add("-Command");
-        var sql = new List<string> { "ALTER TABLE [cutting_projects] DROP COLUMN [planned_bending]" };
+        var sql = new List<string>();
+        if (schema < WorkflowMdbSchema.PlannedChamferVersion) sql.Add("ALTER TABLE [cutting_projects] DROP COLUMN [planned_chamfer]");
+        if (schema < WorkflowMdbSchema.ProjectInclusionVersion) sql.Add("ALTER TABLE [cutting_projects] DROP COLUMN [project_inclusion]");
+        if (schema < WorkflowMdbSchema.PlannedBendingVersion) sql.Add("ALTER TABLE [cutting_projects] DROP COLUMN [planned_bending]");
         if (schema < 7) sql.Add("ALTER TABLE [specifications] ALTER COLUMN [comment] TEXT(255)");
         if (schema < 6) sql.Add("ALTER TABLE [machines] DROP COLUMN [shop_folder_name]");
         if (schema < 5) sql.Add("DROP TABLE [project_shop_handoff_inputs]");

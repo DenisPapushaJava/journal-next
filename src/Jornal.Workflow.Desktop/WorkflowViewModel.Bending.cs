@@ -6,29 +6,40 @@ namespace Jornal.Workflow.Desktop;
 
 public partial class WorkflowViewModel
 {
-    internal async Task SetPlannedProjectBendingAsync(Guid projectId, bool bending)
+    internal Task SetPlannedProjectBendingAsync(Guid projectId, bool bending) =>
+        SetPlannedProjectOperationAsync(projectId, bending, isChamfer: false);
+
+    internal Task SetPlannedProjectChamferAsync(Guid projectId, bool chamfer) =>
+        SetPlannedProjectOperationAsync(projectId, chamfer, isChamfer: true);
+
+    private async Task SetPlannedProjectOperationAsync(Guid projectId, bool enabled, bool isChamfer)
     {
+        var operation = isChamfer ? "фаски" : "гибки";
         if (CleanCardProblem is { } problem) { Error = problem; return; }
         if (CurrentOrder is not { } order) return;
         if (CurrentReportReview?.Candidates.Any(c => !c.WasAccepted && c.HasManualEdits) == true)
         {
-            Error = "Сохраните или отмените правки подбора перед изменением отметки гибки.";
+            Error = $"Сохраните или отмените правки подбора перед изменением отметки {operation}.";
             return;
         }
         await RunAsync(async () =>
         {
-            var project = WorkflowProjects.RequireBendingPlanProject(order, projectId);
-            if (project.HasPlannedBending == bending) return;
+            var project = isChamfer ? WorkflowProjects.RequireChamferPlanProject(order, projectId) :
+                WorkflowProjects.RequireBendingPlanProject(order, projectId);
+            if ((isChamfer ? project.HasPlannedChamfer : project.HasPlannedBending) == enabled) return;
             var version = CardVersion; var actor = ActorId();
-            if (bending)
+            if (isChamfer && enabled && _connection.RemoteClient is { } office)
+                await office.RequirePlannedChamferSupportAsync(CancellationToken.None);
+            if (!isChamfer && enabled)
             {
                 if (_connection.RemoteClient is { } remote)
                     await remote.PrepareCalculationAsync(order, projectId, actor, null, null, true, CancellationToken.None, beforeFirstCalculation: true);
                 else await WorkflowBendingFiles.EnsureAsync(project);
             }
-            var book = await _store.WriteOrderAsync(order.Id, version, w =>
-                WorkflowProjects.SetPlannedBending(w, order.Id, version, projectId, bending, actor, DateTimeOffset.UtcNow));
-            if (_bendingFolderFailures is { } failure && ReferenceEquals(failure.Source, _store) &&
+            var book = await _store.WriteOrderAsync(order.Id, version, w => isChamfer
+                ? WorkflowProjects.SetPlannedChamfer(w, order.Id, version, projectId, enabled, actor, DateTimeOffset.UtcNow)
+                : WorkflowProjects.SetPlannedBending(w, order.Id, version, projectId, enabled, actor, DateTimeOffset.UtcNow));
+            if (!isChamfer && _bendingFolderFailures is { } failure && ReferenceEquals(failure.Source, _store) &&
                 failure.OrderId == order.Id && failure.Projects.Contains(projectId))
             {
                 var remaining = failure.Projects.Where(id => id != projectId).ToArray();
@@ -48,12 +59,13 @@ public partial class WorkflowViewModel
             var saved = book.Orders.Single(o => o.Id == order.Id);
             _loadedOrderVersion = saved.Version;
             _loadedOrderSnapshot = saved;
-            row.ApplyPlannedBending(saved.Projects.Single(p => p.Id == projectId));
+            row.ApplyPlannedOperations(saved.Projects.Single(p => p.Id == projectId));
             SelectedProject = row;
             MarkResultStale();
             RefreshOrders(preserveRows: true);
             NotifyOrder();
-        }, "Не удалось изменить отметку гибки. Проверьте доступ к папке проекта и базе заявок.");
+        }, isChamfer ? "Не удалось изменить отметку фаски. Проверьте подключение к базе заявок." :
+            "Не удалось изменить отметку гибки. Проверьте доступ к папке проекта и базе заявок.");
     }
 
     // Only current unresolved folder failures are held in memory; there is no new order history.

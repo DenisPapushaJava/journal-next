@@ -262,7 +262,7 @@ internal sealed class OfficeServerForm : Form
     private async Task OpenTechnologistAccessAsync()
     {
         if (_settings is not { } settings) return;
-        var store = new WorkflowMdbStore(settings.DatabasePath);
+        var store = WorkflowMdbStore.OpenOnOfficeServer(settings.DatabasePath);
         var workspace = await store.ReadOrdersAsync([]);
         var databaseId = store.DatabaseId ?? throw new IOException("Не удалось определить ID MDB.");
         var existing = settings.RemoteAccessDatabaseId == databaseId ? settings.TechnologistKeys ?? [] : [];

@@ -7,8 +7,14 @@ namespace Jornal.Workflow.Desktop;
 
 public partial class WorkflowProjectEditorViewModel : ObservableObject
 {
-    private IWorkflowWorkspaceStore _store;
-    private readonly Action<WorkflowWorkspace> _snapshot;
+    private readonly IWorkflowWorkspaceStore _store;
+    private readonly Action<WorkflowWorkspace, Guid?> _snapshot;
+    private readonly WorkflowProjectReplacement _replacement;
+    private readonly bool _remote;
+    private readonly bool _hasPendingFiles;
+    private PendingProjectReplacement? _pending;
+    private WorkflowProjectReplacementSource _source;
+    private bool _filled;
     private readonly Guid _orderId;
     private readonly Guid _actor;
     private long _version;
@@ -20,18 +26,27 @@ public partial class WorkflowProjectEditorViewModel : ObservableObject
     [ObservableProperty] private string? _error;
     public bool WasSaved { get; private set; }
     public ProjectFileFailure? FileFailure { get; private set; }
-    public bool CanEdit => !IsBusy && _project.Rename is null;
-    public bool CanSave => !IsBusy && Machine is not null &&
-        (_project.Rename is not null || Machine.Id != _project.MachineId ||
+    public bool UsesReplacement => _project.Rename is null && (_remote || _filled || _source.Calculation is not null || _pending is not null);
+    public bool CanEdit => !IsBusy && !_project.IsDeleted && _project.Rename is null && _pending is null;
+    public bool CanSave => !IsBusy && !_project.IsDeleted && Machine is not null &&
+        (_project.Rename is not null || _pending is not null || Machine.Id != _project.MachineId ||
             !decimal.TryParse(Thickness.Replace(',', '.'), System.Globalization.NumberStyles.Number,
                 System.Globalization.CultureInfo.InvariantCulture, out var thickness) || thickness != _project.ThicknessMm);
     public string CurrentName => _project.Name;
+    public string PreviewTitle => UsesReplacement ? "Новая заготовка" : "Новое название папки и файла";
+    public string SaveCaption => _pending is not null ? "Продолжить замену" : UsesReplacement ? "Заменить проект" : "Сохранить";
     public string PreviewName
     {
         get
         {
             if (_project.Rename is { } pending) return pending.Name;
-            try { return Machine is null ? "Выберите станок" : WorkflowProjectNames.Renamed(_project, Machine, SpecificationDraft.Decimal(Thickness, "толщину")); }
+            if (Machine is null) return "Выберите станок";
+            try
+            {
+                var thickness = SpecificationDraft.Decimal(Thickness, "толщину");
+                return UsesReplacement ? $"{Machine.Name} · {SpecificationDraft.N(thickness)} мм" :
+                    WorkflowProjectNames.Renamed(_project, Machine, thickness);
+            }
             catch (WorkflowValidationException) { return "Укажите положительную толщину"; }
         }
     }
@@ -39,25 +54,51 @@ public partial class WorkflowProjectEditorViewModel : ObservableObject
     {
         get
         {
+            if (UsesReplacement) return "";
             try { return _project.Rename?.NativePath ?? (Machine is null ? "" : WorkflowProjects.ProposeRename(_project, Machine,
                 SpecificationDraft.Decimal(Thickness, "толщину"), _actor, DateTimeOffset.UtcNow).NativePath); }
             catch (WorkflowValidationException) { return ""; }
         }
     }
-    public string Notice => _project.Rename is null
-        ? "Изменяются имя папки и пустой файл проекта. Остальные файлы сохраняются в этой папке."
-        : "Переименование не завершено. Завершите его с указанными параметрами; программа проверит фактическое расположение файлов.";
+    public string Notice
+    {
+        get
+        {
+            if (_project.Rename is not null)
+                return "Переименование не завершено. Продолжите с указанными параметрами. Программа проверит расположение файлов.";
+            if (!UsesReplacement)
+                return "Пустая заготовка будет переименована вместе с папкой. Если в проекте уже есть раскрой, создадим новую заготовку, а прежний проект отправим в корзину.";
+            var message = "Создадим новую заготовку. Прежний проект с его файлами и расчётом останется в корзине.";
+            if (_project.ShopHandoff is not null)
+                message += " Прежний раскрой передан в цех. После расчёта передайте обновлённое задание.";
+            if (_hasPendingFiles)
+                message += " Неотправленные файлы прежнего проекта останутся на этом компьютере.";
+            return message;
+        }
+    }
     public IReadOnlyList<string> ThicknessSuggestions { get; private set; }
     private readonly CuttingRate[] _rates;
 
-    public WorkflowProjectEditorViewModel(IWorkflowWorkspaceStore store, WorkflowWorkspace book, Guid orderId,
-        Guid projectId, Guid actor, Action<WorkflowWorkspace> snapshot)
+    internal WorkflowProjectEditorViewModel(IWorkflowWorkspaceStore store, WorkflowWorkspace book, WorkflowOrder order,
+        CuttingProject project, Guid actor, Action<WorkflowWorkspace, Guid?> snapshot, WorkflowProjectReplacement replacement,
+        bool remote, bool hasPendingFiles)
     {
-        _store = store; _snapshot = snapshot; _orderId = orderId; _actor = actor;
-        var order = book.Orders.Single(o => o.Id == orderId); _version = order.Version;
-        _project = order.Projects.Single(p => p.Id == projectId); Machines = book.Machines; _rates = book.Rates;
-        _machine = Machines.Single(m => m.Id == (_project.Rename?.MachineId ?? _project.MachineId));
-        _thickness = SpecificationDraft.N(_project.Rename?.ThicknessMm ?? _project.ThicknessMm);
+        _store = store;
+        _snapshot = snapshot;
+        _replacement = replacement;
+        _remote = remote;
+        _hasPendingFiles = hasPendingFiles;
+        _orderId = order.Id;
+        _actor = actor;
+        _version = order.Version;
+        _project = project;
+        _source = WorkflowProjectReplacementSource.Capture(order, project);
+        _pending = project.Rename is null ? replacement.ReadPending() : null;
+        Machines = book.Machines;
+        _rates = book.Rates;
+        _machine = Machines.SingleOrDefault(m => m.Id == (project.Rename?.MachineId ?? _pending?.MachineId ?? project.MachineId))
+            ?? throw new WorkflowValidationException("Станок проекта больше недоступен. Обновите заявку.");
+        _thickness = SpecificationDraft.N(project.Rename?.ThicknessMm ?? _pending?.Thickness ?? project.ThicknessMm);
         ThicknessSuggestions = Suggestions();
     }
     partial void OnMachineChanged(WorkflowMachine? value)
@@ -68,7 +109,7 @@ public partial class WorkflowProjectEditorViewModel : ObservableObject
         .Select(r => r.ThicknessMm).Distinct().Order().Select(SpecificationDraft.N).ToArray();
     private void Changed()
     {
-        foreach (var name in new[] { nameof(PreviewName), nameof(PreviewPath), nameof(CanEdit), nameof(CanSave), nameof(Notice) }) OnPropertyChanged(name);
+        foreach (var name in new[] { nameof(PreviewName), nameof(PreviewPath), nameof(CanEdit), nameof(CanSave), nameof(Notice), nameof(PreviewTitle), nameof(SaveCaption), nameof(CurrentName) }) OnPropertyChanged(name);
         SaveCommand.NotifyCanExecuteChanged();
     }
 
@@ -80,24 +121,62 @@ public partial class WorkflowProjectEditorViewModel : ObservableObject
         try
         {
             var thickness = SpecificationDraft.Decimal(Thickness, "толщину");
-            var book = await new WorkflowProjectMaintenance(_store).RenameAsync(_orderId, _version, _project.Id,
-                Machine!.Id, thickness, _actor);
-            _snapshot(book); WasSaved = true;
+            if (!UsesReplacement)
+            {
+                try
+                {
+                    var book = await new WorkflowProjectMaintenance(_store).RenameAsync(_orderId, _version, _project.Id,
+                        Machine!.Id, thickness, _actor);
+                    _snapshot(book, _project.Id);
+                    WasSaved = true;
+                    return;
+                }
+                catch (ProjectFileFailure ex) when (ex.Kind == ProjectFileFailureKind.Filled)
+                { _filled = true; }
+            }
+
+            var result = await _replacement.SaveAsync(_source, Machine!, thickness, CancellationToken.None);
+            _pending = null;
+            _snapshot(result.Workspace, result.ProjectId);
+            WasSaved = result.Confirmed;
+            if (!WasSaved)
+            {
+                RefreshSource(result.Workspace);
+                Error = "Проект изменился. Проверьте текущие параметры перед повторным сохранением.";
+            }
         }
         catch (ProjectFileFailure ex)
         {
             FileFailure = ex; Error = ex.Message;
             try
             {
-                var book = await _store.ReadOrderAsync(_orderId); var order = book.Orders.Single(o => o.Id == _orderId);
-                _project = order.Projects.Single(p => p.Id == _project.Id); _version = order.Version;
-                _snapshot(book);
+                var book = await _store.ReadOrderAsync(_orderId);
+                RefreshSource(book);
+                _snapshot(book, _project.Id);
             }
             catch (Exception readError) when (readError is IOException or UnauthorizedAccessException or WorkflowValidationException)
             { Error += " Не удалось проверить сохранённое состояние. Закройте редактор и обновите заявку через F5."; }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
-        { Error = ex is WorkflowConflictException or WorkflowValidationException ? ex.Message : "Не удалось сохранить параметры. Введённые значения остались в форме."; }
+        {
+            Error = ex is WorkflowConflictException or WorkflowValidationException or WorkflowOfficeSyncUnavailableException or
+                WorkflowOutcomeUnknownException or WorkflowOfficeProjectNotStartedException ? ex.Message : "Не удалось сохранить параметры. Проверьте доступ к папке проекта.";
+            if (UsesReplacement)
+            {
+                try { _pending = _replacement.ReadPending(); }
+                catch (Exception readError) when (readError is IOException or UnauthorizedAccessException or WorkflowValidationException) { }
+                if (_pending is not null) Error += " Можно продолжить замену с теми же параметрами.";
+            }
+        }
         finally { IsBusy = false; Changed(); }
+    }
+
+    private void RefreshSource(WorkflowWorkspace book)
+    {
+        var order = book.Orders.Single(o => o.Id == _orderId);
+        _project = order.Projects.SingleOrDefault(p => p.Id == _project.Id) is { } current && !order.IsDeleted
+            ? current : _project with { DeletedAt = DateTimeOffset.UtcNow };
+        _version = order.Version;
+        _source = WorkflowProjectReplacementSource.Capture(order, _project);
     }
 }

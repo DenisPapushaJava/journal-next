@@ -83,7 +83,7 @@ public sealed class ProjectMaintenanceTests
         var before = await f.Store.ReadAsync(Token); var order = before.Orders[0];
         var error = await Assert.ThrowsAsync<ProjectFileFailure>(() => new WorkflowProjectMaintenance(f.Store).RenameAsync(
             order.Id, order.Version, project.Id, project.MachineId, 8, order.TechnologistId, Token));
-        Assert.Equal(ProjectFileFailureKind.Unsafe, error.Kind);
+        Assert.Equal(ProjectFileFailureKind.Filled, error.Kind);
         var after = await f.Store.ReadAsync(Token); Assert.Equal(before.Version, after.Version);
         Assert.Null(after.Orders[0].Projects[0].Rename);
         Assert.Equal(new byte[] { 42 }, await File.ReadAllBytesAsync(project.NativePath!, Token));
@@ -207,26 +207,26 @@ public sealed class ProjectMaintenanceTests
         await editor.SaveCommand.ExecuteAsync(null); Assert.False(editor.WasSaved); Assert.Contains("изменились", editor.Error);
         Assert.Equal("8", editor.Thickness); Assert.True(File.Exists(project.NativePath));
         await f.Model.ReloadCommand.ExecuteAsync(null); await ProjectFixture.WriteAsync(project); await f.AcceptAsync();
-        Assert.Null(f.Model.CreateProjectEditor(project.Id));
+        Assert.True(f.Model.CreateProjectEditor(project.Id)!.UsesReplacement);
     }
 
     [Fact]
     public async Task TrashPreservesEveryFileAndHistoryAndDoesNotSilentlyChooseAnAlternative()
     {
         using var f = new ProjectFixture(); await f.InitializeAsync(); var a = await f.AddAsync(); await ProjectFixture.WriteAsync(a); await f.AcceptAsync();
-        var b = await f.AddAsync("Плазма", redo: true); await ProjectFixture.WriteAsync(b, 20000); await f.AcceptAsync();
+        var b = await f.AddAsync("Плазма", redo: true);
+        await f.Model.SetProjectIncludedAsync(b.Id, true); await ProjectFixture.WriteAsync(b, 20000); await f.AcceptAsync();
+        await f.Model.SetProjectIncludedAsync(a.Id, false);
         var before = await f.Store.ReadAsync(Token); var hashes = Hashes(before.ProjectRoot!);
         f.Model.ResultText = "Ручной текст письма\n";
         await f.Model.SetProjectTrashAsync(a.Id, true); Assert.Null(f.Model.Error);
-        var order = (await f.Store.ReadAsync(Token)).Orders[0]; Assert.Equal(0, order.CuttingTotal);
-        Assert.Equal(1, order.PendingProjectCount); Assert.Equal(a.Id, order.Items[0].CurrentProjectId);
-        Assert.Equal(2, order.Specifications.Length); Assert.Single(f.Model.Drafts); Assert.True(f.Model.ResultIsStale);
+        var order = (await f.Store.ReadAsync(Token)).Orders[0]; Assert.Equal(2105, order.CuttingTotal);
+        Assert.Equal(0, order.PendingProjectCount); Assert.Equal(b.Id, Assert.Single(order.IncludedProjects).Id);
+        Assert.Equal(2, order.Specifications.Length); Assert.Single(f.Model.Drafts); Assert.False(f.Model.ResultIsStale);
         Assert.Equal("Ручной текст письма\n", f.Model.ResultText); Assert.Equal(hashes, Hashes(before.ProjectRoot!));
         var review = await f.ReviewAsync(); Assert.DoesNotContain(review.Candidates, c => c.Project.Id == a.Id);
-        f.Model.SelectedProject = f.Model.Projects.Single(p => p.Project.Id == b.Id);
-        await f.Model.SelectProjectForTotalCommand.ExecuteAsync(null); Assert.Null(f.Model.Error);
         await f.Model.SetProjectTrashAsync(a.Id, false); Assert.Null(f.Model.Error);
-        order = (await f.Store.ReadAsync(Token)).Orders[0]; Assert.Equal(b.Id, order.Items[0].CurrentProjectId); Assert.Equal(2105, order.CuttingTotal);
+        order = (await f.Store.ReadAsync(Token)).Orders[0]; Assert.Equal(b.Id, Assert.Single(order.IncludedProjects).Id); Assert.Equal(2105, order.CuttingTotal);
         Assert.Equal(hashes, Hashes(before.ProjectRoot!)); Assert.Equal(2, f.Model.Drafts.Count);
     }
 

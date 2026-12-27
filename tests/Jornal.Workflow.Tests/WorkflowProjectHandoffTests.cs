@@ -37,9 +37,9 @@ public sealed class WorkflowProjectHandoffTests
         using var f = new ProjectFixture(); var (a, b) = await Ready(f); await f.Model.SetProjectIncludedAsync(b.Id, false);
         var book = Mark(await f.Store.ReadAsync(Token)); var order = book.Orders.Single(); var stamp = order.Projects.Single(p => p.Id == a.Id).ShopHandoff;
         Assert.NotNull(stamp); Assert.Null(order.Projects.Single(p => p.Id == b.Id).ShopHandoff);
-        book = WorkflowProjects.SetIncluded(book, order.Id, order.Version, a.ItemId, false, order.TechnologistId, DateTimeOffset.UtcNow); order = book.Orders.Single();
+        book = WorkflowProjects.SetIncluded(book, order.Id, order.Version, a.Id, false, order.TechnologistId, DateTimeOffset.UtcNow); order = book.Orders.Single();
         Assert.Equal(stamp, order.Projects.Single(p => p.Id == a.Id).ShopHandoff); Assert.Equal(stamp!.ContentHash, WorkflowShopHandoff.ProjectHash(order, a.Id));
-        book = WorkflowProjects.SetIncluded(book, order.Id, order.Version, b.ItemId, true, order.TechnologistId, DateTimeOffset.UtcNow);
+        book = WorkflowProjects.SetIncluded(book, order.Id, order.Version, b.Id, true, order.TechnologistId, DateTimeOffset.UtcNow);
         book = Mark(book, at: stamp.At.AddMinutes(1)); order = book.Orders.Single();
         Assert.Equal(stamp, order.Projects.Single(p => p.Id == a.Id).ShopHandoff); Assert.NotNull(order.Projects.Single(p => p.Id == b.Id).ShopHandoff);
         var next = a with { Id = Guid.NewGuid(), Variant = 2, ShopHandoff = stamp };

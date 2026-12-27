@@ -99,7 +99,10 @@ public sealed class WorkflowPreferencesStore(string path)
     }
 }
 
-public sealed record WorkflowRestartResult(Guid OrderId, long Version, string Text, bool Expanded, bool Stale);
+public sealed record WorkflowRestartResult(Guid OrderId, long Version, string Text, bool Expanded, bool Stale)
+{
+    public bool WasGenerated { get; init; }
+}
 public sealed record WorkflowRestartDraft(int Schema, Guid? OrderId, string ResultText)
 {
     public WorkflowRestartResult[]? Results { get; init; }

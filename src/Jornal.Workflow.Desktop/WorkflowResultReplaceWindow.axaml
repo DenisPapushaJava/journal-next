@@ -1,13 +1,31 @@
 <Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ui="using:Jornal.Desktop.Controls" x:Class="Jornal.Workflow.Desktop.WorkflowResultReplaceWindow"
-        Title="Сформировать результат заново" Width="480" SizeToContent="Height" CanResize="False"
+        Title="Сверить письмо" Width="720" SizeToContent="Height" CanResize="False"
         Background="{DynamicResource JournalBackground}" WindowStartupLocation="CenterOwner">
   <StackPanel Margin="24" Spacing="16">
-    <TextBlock Text="Заменить ручные правки?" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap" />
-    <TextBlock Text="Результат будет сформирован заново по сохранённым данным заявки. Текущий текст будет заменён." TextWrapping="Wrap" />
+    <TextBlock Text="Сверьте письмо с расчётом" FontSize="20" FontWeight="SemiBold" />
+    <Grid ColumnDefinitions="*,12,*" RowDefinitions="Auto,6,Auto">
+      <TextBlock Text="Ручной текст" FontWeight="SemiBold" />
+      <TextBlock Grid.Column="2" Text="Текст по расчёту" FontWeight="SemiBold" />
+      <Border Grid.Row="2" Classes="panel" Padding="10">
+        <ScrollViewer Height="200" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                      Focusable="True" AutomationProperties.Name="Ручной текст письма">
+          <TextBlock x:Name="ReviewedManualText" TextWrapping="Wrap" FontFamily="Arial" />
+        </ScrollViewer>
+      </Border>
+      <Border Grid.Row="2" Grid.Column="2" Classes="panel" Padding="10">
+        <ScrollViewer Height="200" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                      Focusable="True" AutomationProperties.Name="Актуальный текст по расчёту">
+          <TextBlock x:Name="ReviewedCalculatedText" TextWrapping="Wrap" FontFamily="Arial" />
+        </ScrollViewer>
+      </Border>
+    </Grid>
     <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
-      <ui:JournalButton x:Name="KeepWorkflowResult" Label="Оставить текст" Click="OnKeep" />
-      <ui:JournalButton x:Name="ReplaceWorkflowResult" Label="Сформировать заново" Classes="primary" Click="OnReplace" />
+      <ui:JournalButton x:Name="KeepWorkflowResult" Label="Отмена" Click="OnCancel" />
+      <ui:JournalButton x:Name="ConfirmWorkflowResult" Label="Текст проверен" Click="OnConfirm"
+                        ToolTip.Tip="Оставить ручной текст письма" />
+      <ui:JournalButton x:Name="ReplaceWorkflowResult" Label="Обновить письмо" Classes="primary" Click="OnReplace"
+                        ToolTip.Tip="Заменить ручной текст текстом по расчёту" />
     </StackPanel>
   </StackPanel>
 </Window>

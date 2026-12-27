@@ -28,7 +28,7 @@ internal sealed class OfficeWorkOrders(string? databasePath, OfficeWorkIdentity 
     internal async Task VerifyWorkingFileIsNotReportAsync(Guid orderId, Guid projectId, string name, CancellationToken token)
     {
         var snapshot = await transport.SendAsync(new(1, WorkflowAccessOperation.ReadOrders, databasePath!, identity.DatabaseId,
-            OrderIds: [orderId], OfficeSchema6: true), token);
+            OrderIds: [orderId], OfficeSchema6: true, SupportsProjectInclusion: true), token);
         var order = snapshot.Orders?.SingleOrDefault(candidate => candidate.Id == orderId && !candidate.IsDeleted);
         if (order is null || !order.ActiveProjects.Any(project => project.Id == projectId))
             throw new OfficeWorkException("project-folder-unavailable", 404);
@@ -104,7 +104,7 @@ internal sealed class OfficeWorkOrders(string? databasePath, OfficeWorkIdentity 
     {
         if (databasePath is null || !File.Exists(databasePath))
             return Error("database-unavailable", 503);
-        try { return await action(new WorkflowMdbStore(databasePath, transport, identity.DatabaseId)); }
+        try { return await action(WorkflowMdbStore.OpenOnOfficeServer(databasePath, transport, identity.DatabaseId)); }
         catch (OfficeWorkException exception) { return Error(exception.Code, exception.Status); }
         catch (WorkflowConflictException) { return Error("version-conflict", 409); }
         catch (WorkflowOutcomeUnknownException exception) { return Failed("write-unconfirmed", 409, exception); }

@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Threading;
@@ -247,7 +248,10 @@ public sealed class WorkflowResultWorkspaceTests
             Click(window.FindControl<Button>("ClearWorkflowResult")!); Assert.Empty(f.Model.ResultText); Assert.True(f.Model.CanUndoClearResult);
             Assert.False(f.Model.CanCopyResult); Assert.Equal(geometry, Geometry(window)); Frame(window, $"result-cleared-{width}-{dark}");
             Click(window.FindControl<Button>("UndoWorkflowResultClear")!); Assert.Equal("Мой исправленный текст\n", f.Model.ResultText); Assert.Equal(geometry, Geometry(window));
+            Assert.Equal(before, JsonSerializer.Serialize(await f.Store.ReadAsync(Token)));
+            await ProjectFixture.WriteAsync(f.Model.SelectedProject!.Project, 20_000);
             Click(window.FindControl<Button>("GenerateWorkflowResult")!); await Until(() => window.OwnedWindows.OfType<WorkflowResultReplaceWindow>().Any());
+            var afterCalculation = JsonSerializer.Serialize(await f.Store.ReadAsync(Token));
             var dialog = window.OwnedWindows.OfType<WorkflowResultReplaceWindow>().Single(); Frame(dialog, $"result-confirm-{width}-{dark}");
             dialog.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null); await Until(() => !dialog.IsVisible); Assert.Equal("Мой исправленный текст\n", f.Model.ResultText);
             Click(window.FindControl<Button>("GenerateWorkflowResult")!); await Until(() => window.OwnedWindows.OfType<WorkflowResultReplaceWindow>().Any());
@@ -261,7 +265,7 @@ public sealed class WorkflowResultWorkspaceTests
             var menu = editor.ContextFlyout!; menu.ShowAt(editor); Pump(); Assert.True(menu.IsOpen);
             window.FindControl<MenuItem>("ResultMenuSelectAll")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
             Assert.Equal(editor.Text, editor.SelectedText); menu.Hide();
-            Assert.Equal(before, JsonSerializer.Serialize(await f.Store.ReadAsync(Token))); Assert.Empty(log.Errors);
+            Assert.Equal(afterCalculation, JsonSerializer.Serialize(await f.Store.ReadAsync(Token))); Assert.Empty(log.Errors);
         }
         finally { foreach (var child in window.OwnedWindows.ToArray()) child.Close(); WorkflowTestWindows.Close(window); }
     }
@@ -303,6 +307,261 @@ public sealed class WorkflowResultWorkspaceTests
             Assert.Equal("Ручной текст первой заявки", f.Model.ResultText);
         }
         finally { WorkflowTestWindows.Close(window); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LetterCopyFlowRebuildsAutomaticTextFromSavedCalculations(bool compact)
+    {
+        using var f = new ProjectFixture(); await Ready(f);
+        var first = f.Model.SelectedProject!.Project;
+        var second = await f.AddAsync("Плазма"); await ProjectFixture.WriteAsync(second, 20_000); await f.AcceptAsync();
+        f.Model.GenerateResultCommand.Execute(null);
+        var old = f.Model.ResultText;
+        var window = new RecordingWindow(new(Path.Combine(f.DirectoryPath, "preferences.json"))) { DataContext = f.Model };
+        try
+        {
+            window.Show(); await Until(() => !f.Model.IsBusy);
+            await f.Model.SetProjectIncludedAsync(first.Id, false);
+            var expected = f.Model.PrepareResultGeneration()!.Text;
+            Assert.NotEqual(old, expected);
+            File.Delete(ProjectFixture.ReportPath(second));
+            f.Model.OrderTabIndex = compact ? 0 : 1;
+            var button = window.FindControl<Button>(compact ? "CopyWorkflowResultCompact" : "CopyWorkflowResult")!;
+            Click(button);
+            Assert.Equal(ResultClipboardContent.FromText(expected), window.Copied);
+            Assert.Equal(expected, f.Model.ResultText);
+            Assert.False(f.Model.ResultIsStale);
+            Assert.Equal(compact ? 0 : 1, f.Model.OrderTabIndex);
+            Assert.Empty(window.OwnedWindows);
+        }
+        finally { WorkflowTestWindows.Close(window); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LetterCopyFlowStopsAtAnIncludedProjectWithoutCalculation(bool replace)
+    {
+        using var f = new ProjectFixture(); await Ready(f); f.Model.GenerateResultCommand.Execute(null);
+        var old = f.Model.ResultText;
+        var clipboard = ResultClipboardContent.FromText("Текст из другого приложения");
+        var window = new RecordingWindow(new(Path.Combine(f.DirectoryPath, "preferences.json")))
+            { DataContext = f.Model, Copied = clipboard };
+        try
+        {
+            window.Show(); await Until(() => !f.Model.IsBusy);
+            if (replace)
+            {
+                var editor = f.Model.CreateProjectEditor(f.Model.SelectedProject!.Project.Id)!;
+                editor.Machine = editor.Machines.Single(machine => machine.Name == "HansLaser");
+                await editor.SaveCommand.ExecuteAsync(null);
+                Assert.True(editor.WasSaved, editor.Error);
+            }
+            else await f.AddAsync();
+            var pending = f.Model.SelectedProject!.Project.Name;
+            f.Model.OrderTabIndex = 0;
+            var copy = window.FindControl<Button>("CopyWorkflowResultCompact")!;
+            Click(copy);
+            Assert.Same(clipboard, window.Copied);
+            Assert.Equal(old, f.Model.ResultText);
+            Assert.Equal(1, f.Model.OrderTabIndex);
+            Assert.Contains(pending, f.Model.ResultStatus);
+            Assert.Contains("Рассчитать", f.Model.ResultStatus);
+            Assert.Contains(pending, f.Model.CopyResultHint);
+        }
+        finally { WorkflowTestWindows.Close(window); }
+    }
+
+    [AvaloniaFact]
+    public async Task LetterCopyFlowChecksTheWholeTextFromTheKeyboardButAllowsSelectedFragments()
+    {
+        using var f = new ProjectFixture(); await Ready(f); f.Model.GenerateResultCommand.Execute(null);
+        var original = f.Model.ResultText;
+        var window = new WorkflowWindow(new(Path.Combine(f.DirectoryPath, "preferences.json"))) { DataContext = f.Model };
+        try
+        {
+            window.Show(); await Until(() => !f.Model.IsBusy);
+            await f.AddAsync();
+            f.Model.OrderTabIndex = 1; Pump();
+            var clipboard = window.Clipboard!;
+            await clipboard.SetTextAsync("Текст из другого приложения");
+            var editor = window.FindControl<TextBox>("WorkflowResultEditor")!;
+            editor.Focus(); editor.SelectAll(); Pump();
+            window.KeyPress(Key.C, RawInputModifiers.Control, PhysicalKey.C, null); Pump();
+            Assert.Equal("Текст из другого приложения", await clipboard.TryGetTextAsync());
+            Assert.Contains("ждёт расчёта", f.Model.ResultStatus);
+            editor.SelectionStart = 0; editor.SelectionEnd = 4;
+            window.KeyPress(Key.C, RawInputModifiers.Control, PhysicalKey.C, null); Pump();
+            Assert.Equal(original[..4], await clipboard.TryGetTextAsync());
+        }
+        finally { WorkflowTestWindows.Close(window); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task LetterCopyFlowReviewsManualPriceOnlyWhenGeneratedLinesChange(bool changed, bool keepManualText)
+    {
+        using var f = new ProjectFixture(); await Ready(f); var first = f.Model.SelectedProject!.Project;
+        var second = await f.AddAsync("Плазма"); await ProjectFixture.WriteAsync(second, 20_000); await f.AcceptAsync();
+        f.Model.GenerateResultCommand.Execute(null);
+        var old = f.Model.ResultText;
+        var manual = old.Replace("1105 ₽", "999 ₽", StringComparison.Ordinal) + "Согласовано с менеджером.";
+        f.Model.ResultText = manual;
+        var window = new RecordingWindow(new(Path.Combine(f.DirectoryPath, "preferences.json"))) { DataContext = f.Model };
+        try
+        {
+            window.Show(); await Until(() => !f.Model.IsBusy);
+            await f.Model.SetProjectIncludedAsync(first.Id, false);
+            if (!changed) await f.Model.SetProjectIncludedAsync(first.Id, true);
+            Assert.True(f.Model.ResultIsStale);
+            f.Model.OrderTabIndex = 1;
+            var button = window.FindControl<Button>("CopyWorkflowResult")!;
+            Click(button);
+            Assert.Equal(manual, f.Model.ResultText);
+            if (!changed)
+            {
+                Assert.Equal(manual, window.Copied!.Text);
+                Assert.False(f.Model.ResultIsStale);
+                return;
+            }
+
+            Assert.Null(window.Copied);
+            Assert.True(f.Model.ResultIsStale);
+            var confirmation = Assert.Single(window.OwnedWindows.OfType<WorkflowResultReplaceWindow>());
+            Assert.Equal(manual, confirmation.FindControl<TextBlock>("ReviewedManualText")!.Text);
+            var calculated = confirmation.FindControl<TextBlock>("ReviewedCalculatedText")!.Text!;
+            Assert.Contains("ПЛАЗМА", calculated);
+            Assert.DoesNotContain("ЛАЗЕР", calculated);
+            Click(confirmation.FindControl<Button>("KeepWorkflowResult")!);
+            Assert.Equal(manual, f.Model.ResultText);
+            Assert.Null(window.Copied);
+            Click(button);
+            confirmation = Assert.Single(window.OwnedWindows.OfType<WorkflowResultReplaceWindow>());
+            Click(confirmation.FindControl<Button>(keepManualText ? "ConfirmWorkflowResult" : "ReplaceWorkflowResult")!);
+            await Until(() => !f.Model.ResultIsStale && window.Copied is not null);
+            var expected = keepManualText ? manual : calculated;
+            Assert.Equal(expected, window.Copied!.Text);
+            Assert.Equal(expected, f.Model.ResultText);
+            window.Copied = null;
+            Click(button);
+            Assert.Empty(window.OwnedWindows);
+            Assert.Equal(expected, window.Copied!.Text);
+        }
+        finally { WorkflowTestWindows.Close(window); }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LetterCopyFlowDistinguishesAHandwrittenLetterWhenAddingAProjectOrVariant(bool alternative)
+    {
+        using var f = new ProjectFixture(); await Ready(f);
+        const string manual = "Согласованная цена 999 ₽";
+        f.Model.ResultText = manual;
+        await f.AddAsync(redo: alternative);
+        ResultClipboardContent? copied = null;
+        await f.Model.CopyResultAsync(new Clipboard(content => { copied = content; return Task.CompletedTask; }));
+        Assert.Equal(manual, f.Model.ResultText);
+        if (alternative)
+        {
+            Assert.Equal(manual, copied!.Text);
+            Assert.False(f.Model.ResultIsStale);
+        }
+        else
+        {
+            Assert.Null(copied);
+            Assert.True(f.Model.ResultIsStale);
+            Assert.Contains(f.Model.SelectedProject!.Project.Name, f.Model.ResultStatus);
+        }
+    }
+
+    [Fact]
+    public async Task LetterCopyFlowStopsWhenTheLastIncludedProjectIsExcluded()
+    {
+        using var f = new ProjectFixture(); await Ready(f); f.Model.GenerateResultCommand.Execute(null);
+        var original = f.Model.ResultText;
+        await f.Model.SetProjectIncludedAsync(f.Model.SelectedProject!.Project.Id, false);
+        var copied = false;
+        await f.Model.CopyResultAsync(new Clipboard(_ => { copied = true; return Task.CompletedTask; }));
+        Assert.False(copied);
+        Assert.Equal(original, f.Model.ResultText);
+        Assert.Contains("включите проект", f.Model.ResultStatus);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LetterCopyFlowRetainsAutomaticOrManualProvenanceAcrossRestart(bool manual)
+    {
+        using var f = new ProjectFixture(); await Ready(f);
+        var first = f.Model.SelectedProject!.Project;
+        var second = await f.AddAsync("Плазма"); await ProjectFixture.WriteAsync(second); await f.AcceptAsync();
+        f.Model.GenerateResultCommand.Execute(null);
+        if (manual) f.Model.ResultText += "Договорная цена 999 ₽.";
+        var old = f.Model.ResultText;
+        await f.Model.SetProjectIncludedAsync(first.Id, false);
+        var restart = JsonSerializer.Deserialize<WorkflowRestartDraft>(JsonSerializer.Serialize(f.Model.CreateRestartDraft()))!;
+        var other = new WorkflowViewModel(f.Store, new AppUpdatesViewModel(new WorkflowAppUpdater()),
+            preferences: new WorkflowPreferencesStore(Path.Combine(f.DirectoryPath, "preferences.json")));
+        try
+        {
+            await other.ReloadCommand.ExecuteAsync(null);
+            other.RestoreRestartDraft(restart);
+            Assert.True(other.ResultIsStale);
+            Assert.Equal(old, other.ResultText);
+            string? copied = null;
+            await other.CopyResultAsync(new Clipboard(content => { copied = content.Text; return Task.CompletedTask; }));
+            if (manual)
+            {
+                Assert.Null(copied);
+                Assert.Equal(old, other.ResultText);
+            }
+            else
+            {
+                Assert.NotNull(copied);
+                Assert.Contains("ПЛАЗМА", copied);
+                Assert.DoesNotContain("ЛАЗЕР", copied);
+                Assert.False(other.ResultIsStale);
+            }
+        }
+        finally { other.Detach(); }
+    }
+
+    [Fact]
+    public async Task LetterCopyFlowConfirmsManualPriceOnlyForTheReviewedCalculation()
+    {
+        using var f = new ProjectFixture(); await Ready(f);
+        var first = f.Model.SelectedProject!.Project;
+        var second = await f.AddAsync("Плазма"); await ProjectFixture.WriteAsync(second, 20_000); await f.AcceptAsync();
+        f.Model.GenerateResultCommand.Execute(null);
+        var manual = f.Model.ResultText.Replace("1105 ₽", "999 ₽", StringComparison.Ordinal);
+        Assert.Contains("999 ₽", manual);
+        f.Model.ResultText = manual;
+        await f.Model.SetProjectIncludedAsync(first.Id, false);
+        var reviewed = f.Model.PrepareResultGeneration()!;
+        Assert.True(reviewed.NeedsConfirmation);
+        Assert.True(f.Model.ApplyResultGeneration(reviewed, openResult: false, keepManualText: true));
+        Assert.False(f.Model.ResultIsStale);
+        string? copied = null;
+        var clipboard = new Clipboard(content => { copied = content.Text; return Task.CompletedTask; });
+        await f.Model.CopyResultAsync(clipboard);
+        Assert.Equal(manual, copied);
+
+        await f.Model.SetProjectIncludedAsync(first.Id, true);
+        Assert.False(f.Model.ApplyResultGeneration(reviewed, openResult: false, keepManualText: true));
+        copied = null;
+        await f.Model.CopyResultAsync(clipboard);
+        Assert.Null(copied);
+        Assert.Equal(manual, f.Model.ResultText);
+
+        await f.AddAsync();
+        Assert.Null(f.Model.PrepareResultGeneration());
+        Assert.False(f.Model.ApplyResultGeneration(reviewed, openResult: false, keepManualText: true));
+        Assert.Equal(manual, f.Model.ResultText);
     }
 
     [Fact]

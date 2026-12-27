@@ -90,7 +90,7 @@ internal sealed partial class WorkflowOfficeStorageClient
         if (!File.Exists(snapshot)) WriteLocalState(snapshot, "{}"u8);
     }
 
-    private static void WriteLocalState(string path, ReadOnlySpan<byte> bytes)
+    internal static void WriteLocalState(string path, ReadOnlySpan<byte> bytes)
     {
         WorkflowOfficeProjectPaths.RequireOrdinaryCopyPath(path);
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";

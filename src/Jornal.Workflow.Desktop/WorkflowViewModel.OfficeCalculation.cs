@@ -196,6 +196,7 @@ public partial class WorkflowViewModel
             throw new WorkflowOfficeCalculationDraftConflictException("В офисе изменилась заявка или состав расчёта.");
         try
         {
+            pending.RequirePlannedChamferSupport(order);
             foreach (var entry in pending.Entries)
                 _ = WorkflowChanges.SaveSpecification(latest, order.Id, order.Version, entry.ProjectId, entry.Parameters,
                     entry.Number, entry.Date, pending.Actor, DateTimeOffset.UtcNow, profile: entry.Profile, quotedRate: entry.Rate);

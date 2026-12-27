@@ -110,7 +110,7 @@ internal sealed partial class WorkflowOfficeStorageClient
         if (HasCalculationDraft(order.Id))
             throw new WorkflowValidationException("Есть незавершённый расчёт. Нажмите «Рассчитать», чтобы сверить его с офисом.");
         var pending = new WorkflowOfficeCalculationDraft(Guid.NewGuid(), order.Id, order.Version, actor, [])
-        { OrderNumber = order.DisplayNumber, QueuedForOffice = queuedForOffice };
+        { OrderNumber = order.DisplayNumber, QueuedForOffice = queuedForOffice, SupportsPlannedChamfer = true };
         var entries = new List<WorkflowOfficeCalculationDraftEntry>(inputs.Length);
         foreach (var input in inputs)
         {

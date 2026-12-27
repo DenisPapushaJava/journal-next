@@ -13,12 +13,18 @@ public sealed record WorkflowOfficeCalculationPreparation(long OrderVersion, Gui
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SupportsPlannedBending { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SupportsPlannedChamfer { get; init; }
 }
 public sealed record WorkflowOfficePreparedCalculation(string? SourcePath, AcceptedReport? Report);
 public sealed record WorkflowCalculationFilePublication(Guid OrderId, long OrderVersion, string ProjectRoot,
     string Path, Guid StagedId, string Sha256, string? PreviousHash);
 public sealed record WorkflowOfficeProjectPreparation(Guid ProjectId, long OrderVersion, Guid ActorId, Guid MachineId, decimal ThicknessMm, Guid? ItemId,
-    bool HasPlannedBending = false);
+    bool HasPlannedBending = false)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HasPlannedChamfer { get; init; }
+}
 public sealed record WorkflowOfficeTechnologist(Guid Id, string Name);
 public sealed record WorkflowOfficeTechnologists(Guid DatabaseId, WorkflowOfficeTechnologist[] Technologists);
 public sealed record WorkflowOfficeSession(Guid DatabaseId, WorkflowOfficeTechnologist Technologist, bool CanWrite, string? Token = null,
@@ -41,23 +47,33 @@ public sealed record WorkflowAccessPatch(long? ExpectedVersion, long ExpectedCat
     public WorkflowOfficeReportVersion[]? OfficeReportVersions { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SupportsPlannedBending { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SupportsPlannedChamfer { get; init; }
 
-    internal WorkflowOrder PreservePlannedBending(WorkflowOrder current, WorkflowOrder replacement)
+    internal WorkflowOrder PreservePlannedOperations(WorkflowOrder current, WorkflowOrder replacement)
     {
-        if (SupportsPlannedBending || !current.Projects.Any(p => p.HasPlannedBending)) return replacement;
-        var planned = current.Projects.Where(p => p.HasPlannedBending).Select(p => p.Id).ToHashSet();
-        if (replacement.Specifications.Any(s => planned.Contains(s.Id)))
+        var bending = SupportsPlannedBending ? [] : current.Projects.Where(p => p.HasPlannedBending).Select(p => p.Id).ToHashSet();
+        var chamfer = SupportsPlannedChamfer ? [] : current.Projects.Where(p => p.HasPlannedChamfer).Select(p => p.Id).ToHashSet();
+        if (bending.Count + chamfer.Count == 0) return replacement;
+        if (replacement.Specifications.Any(s => bending.Contains(s.Id)))
             throw new WorkflowValidationException(WorkflowProjects.PlannedBendingRequiresUpdatedClient);
+        if (replacement.Specifications.Any(s => chamfer.Contains(s.Id)))
+            throw new WorkflowValidationException(WorkflowProjects.PlannedChamferRequiresUpdatedClient);
         return replacement with
         {
-            Projects = replacement.Projects.Select(p => planned.Contains(p.Id) ? p with { HasPlannedBending = true } : p).ToArray()
+            Projects = replacement.Projects.Select(p => p with
+            {
+                HasPlannedBending = p.HasPlannedBending || bending.Contains(p.Id),
+                HasPlannedChamfer = p.HasPlannedChamfer || chamfer.Contains(p.Id)
+            }).ToArray()
         };
     }
 }
 public sealed record WorkflowAccessRequest(int Protocol, WorkflowAccessOperation Operation, string Path,
     Guid? DatabaseId = null, WorkflowReadQuery? Query = null, Guid[]? OrderIds = null, WorkflowAccessPatch? Patch = null, long? KnownCatalogVersion = null,
     WorkflowTrashTarget[]? TrashTargets = null, Guid? ActorId = null, WorkflowShopHandoffRequest? ShopHandoff = null, WorkflowShopHandoffClearRequest? ClearShopHandoff = null, WorkflowProjectHandoffRequest? ProjectHandoffs = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool OfficeSchema6 = false)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool OfficeSchema6 = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool SupportsProjectInclusion = false)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WorkflowCalculationFilePublication? CalculationFile { get; init; }

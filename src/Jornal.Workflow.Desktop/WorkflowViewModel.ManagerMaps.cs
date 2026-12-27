@@ -124,7 +124,7 @@ public partial class WorkflowViewModel
                     if (current?.ActiveProjects.SingleOrDefault(p => p.Id == project.Id) is not { } latest ||
                         latest.NativePath != savedProject.NativePath || latest.Name != savedProject.Name || latest.Rename is not null ||
                         latest.MachineId != machine.Id || latest.ImportProfile != machine.ImportProfile ||
-                        (automatic && (!current.Items.Any(i => i.IsIncluded && i.CurrentProjectId == project.Id) ||
+                        (automatic && (!current.IncludedProjects.Any(p => p.Id == project.Id) ||
                             !current.Specifications.Any(s => s.Id == project.Id))))
                         throw new WorkflowValidationException("Проект изменился. Обновите заявку и объедините карты повторно.");
                     await Dispatcher.UIThread.InvokeAsync(() =>

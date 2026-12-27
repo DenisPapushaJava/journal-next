@@ -848,24 +848,26 @@ public sealed partial class WorkflowOfficeStorageTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task OlderOfficeServerStillCreatesOrdinaryProjectsButCannotLoseTheBendingChoice(bool supported)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task OlderOfficeServerStillCreatesOrdinaryProjectsButCannotLosePlannedOperations(bool supported, bool chamfer)
     {
         using var fixture = new ProjectFixture();
         var token = TestContext.Current.CancellationToken;
         var projectId = Guid.NewGuid(); var orderId = Guid.NewGuid(); var actor = Guid.NewGuid(); var machine = Guid.NewGuid();
-        var request = new WorkflowOfficeProjectPreparation(projectId, 1, actor, machine, 6, null, true);
+        var request = new WorkflowOfficeProjectPreparation(projectId, 1, actor, machine, 6, null, !chamfer) { HasPlannedChamfer = chamfer };
         var posts = 0;
         using var http = new HttpClient(new Handler(async (message, cancellation) =>
         {
             if (message.Method == HttpMethod.Get)
-                return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { guardedCalculation = true, plannedBending = supported }) };
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { guardedCalculation = true, plannedBending = supported, plannedChamfer = supported }) };
             ++posts;
             var input = (await message.Content!.ReadFromJsonAsync<WorkflowOfficeProjectPreparation>(cancellation))!;
-            Assert.Equal(request with { HasPlannedBending = supported }, input);
+            Assert.Equal(request with { HasPlannedBending = supported && !chamfer, HasPlannedChamfer = supported && chamfer }, input);
             var project = new CuttingProject(projectId, Guid.NewGuid(), 1, machine, 6, "Проект",
-                @"C:\Projects\project.rcam", "block-html/v1", DateTimeOffset.Now) { HasPlannedBending = input.HasPlannedBending };
+                @"C:\Projects\project.rcam", "block-html/v1", DateTimeOffset.Now) { HasPlannedBending = input.HasPlannedBending, HasPlannedChamfer = input.HasPlannedChamfer };
             return new(HttpStatusCode.OK) { Content = JsonContent.Create(project) };
         }));
         var client = new WorkflowOfficeStorageClient(new(Address, Guid.NewGuid(), Guid.NewGuid(), true), StorageToken, fixture.DirectoryPath, http, http);
@@ -874,33 +876,51 @@ public sealed partial class WorkflowOfficeStorageTests
             var error = await Assert.ThrowsAsync<WorkflowValidationException>(() => client.PrepareProjectAsync(orderId, request, token));
             Assert.Contains("обновите", error.Message);
             Assert.Equal(0, posts);
-            request = request with { HasPlannedBending = false };
+            request = request with { HasPlannedBending = false, HasPlannedChamfer = false };
         }
         var created = await client.PrepareProjectAsync(orderId, request, token);
-        Assert.Equal(supported, created.HasPlannedBending);
+        Assert.Equal(supported && !chamfer, created.HasPlannedBending);
+        Assert.Equal(supported && chamfer, created.HasPlannedChamfer);
         Assert.Equal(1, posts);
     }
 
-    [Fact]
-    public async Task LegacyOfficeWritePreservesPlannedBendingAndRejectsTheFirstCalculation()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LegacyOfficeWritePreservesPlannedOperationsAndRejectsTheFirstCalculation(bool chamfer)
     {
         using var f = new ProjectFixture(); await f.InitializeAsync(); var project = await f.AddAsync();
         var token = TestContext.Current.CancellationToken;
         var order = (await f.Store.ReadAsync(token)).Orders.Single();
-        var marked = order with { Projects = [project with { HasPlannedBending = true }] };
+        var marked = order with { Projects = [project with { HasPlannedBending = !chamfer, HasPlannedChamfer = chamfer }] };
         var oldEdit = order with { Version = order.Version + 1, Blcb = "010001" };
         var patch = new WorkflowAccessPatch(null, 0, null, [new(oldEdit.Id, order.Version, oldEdit)]);
-        var preserved = patch.PreservePlannedBending(marked, oldEdit);
+        var preserved = patch.PreservePlannedOperations(marked, oldEdit);
         Assert.Equal("010001", preserved.Blcb);
-        Assert.True(Assert.Single(preserved.Projects).HasPlannedBending);
+        Assert.Equal(!chamfer, Assert.Single(preserved.Projects).HasPlannedBending);
+        Assert.Equal(chamfer, Assert.Single(preserved.Projects).HasPlannedChamfer);
 
         await ProjectFixture.WriteAsync(project); await f.AcceptAsync();
         var calculated = (await f.Store.ReadAsync(token)).Orders.Single();
-        var error = Assert.Throws<WorkflowValidationException>(() => patch.PreservePlannedBending(marked, calculated));
-        Assert.Contains("обновите программу", error.Message);
-        var updatedClient = patch with { SupportsPlannedBending = true };
-        Assert.Same(oldEdit, updatedClient.PreservePlannedBending(marked, oldEdit));
-        Assert.Same(calculated, updatedClient.PreservePlannedBending(marked, calculated));
+        var error = Assert.Throws<WorkflowValidationException>(() => patch.PreservePlannedOperations(marked, calculated));
+        Assert.Equal(chamfer ? WorkflowProjects.PlannedChamferRequiresUpdatedClient :
+            WorkflowProjects.PlannedBendingRequiresUpdatedClient, error.Message);
+        var updatedClient = patch with { SupportsPlannedBending = true, SupportsPlannedChamfer = true };
+        Assert.Same(oldEdit, updatedClient.PreservePlannedOperations(marked, oldEdit));
+        Assert.Same(calculated, updatedClient.PreservePlannedOperations(marked, calculated));
+
+        if (chamfer)
+        {
+            var state = Assert.Single(calculated.Specifications).Current;
+            var draft = new WorkflowOfficeCalculationDraft(Guid.NewGuid(), marked.Id, marked.Version, marked.TechnologistId,
+                [new(project.Id, state.DocumentNumber, state.DocumentDate, state.Parameters,
+                    (await f.Store.ReadAsync(token)).Rates.Single(r => r.Id == state.Calculation.RateId),
+                    state.ImportProfile, state.Report?.Sha256, null)]);
+            Assert.Equal(WorkflowProjects.PlannedChamferRequiresUpdatedClient,
+                Assert.Throws<WorkflowValidationException>(() => draft.RequirePlannedChamferSupport(marked)).Message);
+            (draft with { SupportsPlannedChamfer = true }).RequirePlannedChamferSupport(marked);
+            draft.RequirePlannedChamferSupport(calculated);
+        }
     }
 
     [Theory]

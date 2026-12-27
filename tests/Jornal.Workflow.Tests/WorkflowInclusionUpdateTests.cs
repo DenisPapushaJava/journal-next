@@ -21,7 +21,7 @@ internal sealed class InclusionWriterGate
         await Release.Task;
         if (Fail && !CommitBeforeFailure) throw new IOException("Synthetic write failure");
         var book = await store.WriteOrderAsync(request.OrderId, request.Version, w => WorkflowProjects.SetIncluded(w,
-            request.OrderId, request.Version, request.ItemId, request.Included, request.ActorId, request.At));
+            request.OrderId, request.Version, request.ProjectId, request.Included, request.ActorId, request.At));
         if (Fail) throw new IOException("Synthetic response failure after commit");
         return book;
     }

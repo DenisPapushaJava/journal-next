@@ -40,7 +40,7 @@ internal sealed class OfficeWorkspace(string? databasePath, string? projectsRoot
             if (patch.Catalog is { } catalog)
             {
                 var current = await transport.SendAsync(new(1, WorkflowAccessOperation.ReadOrders, path, identity.DatabaseId,
-                    OrderIds: [], OfficeSchema6: true), token);
+                    OrderIds: [], OfficeSchema6: true, SupportsProjectInclusion: true), token);
                 if (current.Catalog is null || catalog.ProjectRoot != current.Catalog.ProjectRoot)
                     return Error("Общая папка проектов задаётся на сервере.", 400);
             }
@@ -113,7 +113,7 @@ internal sealed class OfficeWorkspace(string? databasePath, string? projectsRoot
     {
         if (!allowWrites) return Error("remote-writes-disabled", 403);
         var snapshot = await transport.SendAsync(new(1, WorkflowAccessOperation.ReadOrders, path, identity.DatabaseId,
-            OrderIds: [orderId], OfficeSchema6: true), token);
+            OrderIds: [orderId], OfficeSchema6: true, SupportsProjectInclusion: true), token);
         var order = snapshot.Orders?.SingleOrDefault(o => o.Id == orderId && !o.IsDeleted && !o.HasProjectRename);
         if (order is null || order.Version != request.OrderVersion) throw new WorkflowConflictException();
         if (snapshot.Catalog?.Employees.Any(e => e.Id == request.ActorId && e.CanWork) != true)
@@ -125,6 +125,8 @@ internal sealed class OfficeWorkspace(string? databasePath, string? projectsRoot
         var before = order.Specifications.SingleOrDefault(s => s.Id == projectId)?.Current;
         if (before is null && project.HasPlannedBending && !request.SupportsPlannedBending)
             throw new WorkflowValidationException(WorkflowProjects.PlannedBendingRequiresUpdatedClient);
+        if (before is null && project.HasPlannedChamfer && !request.SupportsPlannedChamfer && !request.BeforeFirstCalculation)
+            throw new WorkflowValidationException(WorkflowProjects.PlannedChamferRequiresUpdatedClient);
         if (request.BeforeFirstCalculation)
         {
             RequirePlannedBendingSchema(snapshot);
@@ -165,7 +167,7 @@ internal sealed class OfficeWorkspace(string? databasePath, string? projectsRoot
         if (!allowWrites) return RejectProjectPreparation("remote-writes-disabled", 403);
         if (projectsRoot is null || !Directory.Exists(projectsRoot)) return RejectProjectPreparation("project-folder-unavailable", 404);
         var snapshot = await transport.SendAsync(new(1, WorkflowAccessOperation.ReadOrders, path, identity.DatabaseId,
-            OrderIds: [orderId], OfficeSchema6: true), token);
+            OrderIds: [orderId], OfficeSchema6: true, SupportsProjectInclusion: true), token);
         var order = snapshot.Orders?.SingleOrDefault(o => o.Id == orderId && !o.IsDeleted);
         if (order is null || order.Version != request.OrderVersion) throw new WorkflowConflictException();
         if (snapshot.Catalog is not { } catalog || !catalog.Employees.Any(e => e.Id == request.ActorId && e.CanWork))
@@ -174,9 +176,12 @@ internal sealed class OfficeWorkspace(string? databasePath, string? projectsRoot
             return RejectProjectPreparation("Станок не найден. Обновите журнал (F5).");
         if (request.HasPlannedBending && NeedsPlannedBendingSchema(snapshot))
             return RejectProjectPreparation(PlannedBendingSchemaMessage);
+        if (request.HasPlannedChamfer && snapshot.OfficeSchemaVersion is null or < WorkflowMdbSchema.PlannedChamferVersion)
+            return RejectProjectPreparation(WorkflowMdbStore.PlannedChamferUpgradeMessage);
         var customer = catalog.Customers.Single(c => c.Id == order.CustomerId).Name;
-        return Results.Ok(await WorkflowProjectFiles.PrepareRemoteAsync(projectsRoot, order, customer, machine,
-            request.ThicknessMm, request.ItemId, request.ProjectId, DateTimeOffset.Now, token, request.HasPlannedBending));
+        var project = await WorkflowProjectFiles.PrepareRemoteAsync(projectsRoot, order, customer, machine,
+            request.ThicknessMm, request.ItemId, request.ProjectId, DateTimeOffset.Now, token, request.HasPlannedBending);
+        return Results.Ok(project with { HasPlannedChamfer = request.HasPlannedChamfer });
     });
 
     private static IResult RejectProjectPreparation(string error, int status = 422) =>
@@ -215,7 +220,7 @@ internal sealed class OfficeWorkspace(string? databasePath, string? projectsRoot
         if (shopLease is not null) publication.Verify(identity.DatabaseId, orderId, shopLease);
         var snapshot = await ReadShopOrderAsync(path, orderId, version, token);
         var order = snapshot.Orders!.Single();
-        if (!order.Items.Any(item => item.IsIncluded && item.CurrentProjectId == projectId))
+        if (!order.IncludedProjects.Any(project => project.Id == projectId))
             throw new WorkflowConflictException();
         var project = order.ActiveProjects.SingleOrDefault(p => p.Id == projectId);
         var calculation = order.Specifications.SingleOrDefault(s => s.Id == projectId)?.Current;
@@ -231,7 +236,7 @@ internal sealed class OfficeWorkspace(string? databasePath, string? projectsRoot
     private async Task<WorkflowAccessResponse> ReadShopOrderAsync(string path, Guid orderId, long version, CancellationToken token)
     {
         var snapshot = await transport.SendAsync(new(1, WorkflowAccessOperation.ReadOrders, path, identity.DatabaseId,
-            OrderIds: [orderId], OfficeSchema6: true), token);
+            OrderIds: [orderId], OfficeSchema6: true, SupportsProjectInclusion: true), token);
         if (snapshot.Orders is not [{ } order] || order.Id != orderId || order.IsDeleted || order.HasProjectRename || order.Version != version)
             throw new WorkflowConflictException();
         if (snapshot.Catalog is null) throw new InvalidDataException("Не получен справочник для заявки.");

@@ -24,7 +24,11 @@ public static class WorkflowMdbSchema
 {
     public const string ProductId = "DenisPapusha.JournalWorkflow";
     public const int PlannedBendingVersion = 8;
-    public const int Version = PlannedBendingVersion;
+    public const int ProjectInclusionVersion = 9;
+    public const int PlannedChamferVersion = 10;
+    public const int Version = PlannedChamferVersion;
+    internal static readonly WorkflowMdbColumn PlannedChamfer = new("planned_chamfer", "HasPlannedChamfer", WorkflowMdbType.Boolean, false);
+    internal static readonly WorkflowMdbColumn ProjectInclusion = new("project_inclusion", "Inclusion", WorkflowMdbType.Int32, false);
     internal static readonly WorkflowMdbColumn PlannedBending = new("planned_bending", "HasPlannedBending", WorkflowMdbType.Boolean, false);
     private static WorkflowMdbColumn C(string name, string? path, WorkflowMdbType type, bool required = true, int size = 255) => new(name, path, type, required, size);
     private static WorkflowMdbColumn Id() => C("id", "Id", WorkflowMdbType.Guid);
@@ -64,7 +68,7 @@ public static class WorkflowMdbSchema
             C("machine_id","MachineId",WorkflowMdbType.Guid), C("thickness_mm","ThicknessMm",WorkflowMdbType.Decimal), C("project_name","Name",WorkflowMdbType.Text),
             C("native_path","NativePath",WorkflowMdbType.Memo,false), C("import_profile","ImportProfile",WorkflowMdbType.Text,false,64),
             C("created_at","CreatedAt",WorkflowMdbType.Utc), C("deleted_at","DeletedAt",WorkflowMdbType.Utc,false), C("deleted_by","DeletedBy",WorkflowMdbType.Guid,false),
-            PlannedBending]),
+            PlannedBending, ProjectInclusion, PlannedChamfer]),
         new("project_shop_handoffs", [Id(), C("order_version", "OrderVersion", WorkflowMdbType.Int64),
             C("actor_id", "ActorId", WorkflowMdbType.Guid), C("transferred_at", "At", WorkflowMdbType.Utc),
             C("content_hash", "ContentHash", WorkflowMdbType.Text, true, 64)]),
@@ -95,14 +99,18 @@ public static class WorkflowMdbSchema
         if (from < 6) yield return "ALTER TABLE [machines] ADD COLUMN [shop_folder_name] TEXT(255)";
         if (from < 7) yield return "ALTER TABLE [specifications] ALTER COLUMN [comment] LONGTEXT";
         if (from < PlannedBendingVersion) yield return "ALTER TABLE [cutting_projects] ADD COLUMN [planned_bending] BIT";
+        if (from < ProjectInclusionVersion) yield return "ALTER TABLE [cutting_projects] ADD COLUMN [project_inclusion] LONG";
+        if (from < PlannedChamferVersion) yield return "ALTER TABLE [cutting_projects] ADD COLUMN [planned_chamfer] BIT";
     }
 
     internal static WorkflowMdbColumn[] Columns(string table, int schemaVersion)
     {
         var columns = Tables.Single(t => t.Name == table).Columns;
-        return table == "cutting_projects" && schemaVersion < PlannedBendingVersion
-            ? columns.Where(c => c != PlannedBending).ToArray()
-            : columns;
+        if (table != "cutting_projects" || schemaVersion >= Version) return columns;
+        return columns.Where(c =>
+            (schemaVersion >= ProjectInclusionVersion || c != ProjectInclusion) &&
+            (schemaVersion >= PlannedBendingVersion || c != PlannedBending) &&
+            (schemaVersion >= PlannedChamferVersion || c != PlannedChamfer)).ToArray();
     }
 
     private static WorkflowMdbColumn[] SpecificationColumns()

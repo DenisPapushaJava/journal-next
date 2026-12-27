@@ -9,6 +9,8 @@ using Jornal.Workflow.Infrastructure;
 
 namespace Jornal.Workflow.Desktop;
 
+internal enum WorkflowLetterReviewDecision { Cancel, Update, KeepManual }
+
 internal sealed record WorkflowResultGeneration(IWorkflowWorkspaceStore Source, Guid OrderId, long Version,
     string PreviousText, string Text, bool NeedsConfirmation);
 
@@ -45,31 +47,56 @@ public partial class WorkflowViewModel
             return review.Candidates.Any(c => ids.Contains(c.Project.Id) && (review.IsGuided ? !c.WasAccepted && c.Status != "Без изменений" : c.NeedsAttention));
         }
     }
+    private static bool SameLetterInputs(WorkflowOrder? before, WorkflowOrder after) =>
+        before is not null && before.Id == after.Id && before.IsDeleted == after.IsDeleted &&
+        before.CustomerId == after.CustomerId && before.ManagerId == after.ManagerId &&
+        before.TechnologistId == after.TechnologistId && before.Blcb == after.Blcb &&
+        before.PendingProjectCount == after.PendingProjectCount &&
+        before.ActiveSpecifications.SequenceEqual(after.ActiveSpecifications) &&
+        LetterProjectPaths(before).SequenceEqual(LetterProjectPaths(after));
+
+    private static IEnumerable<(Guid Id, string? Path)> LetterProjectPaths(WorkflowOrder order) =>
+        from specification in order.ActiveSpecifications
+        join project in order.Projects on specification.Id equals project.Id
+        select (project.Id, project.NativePath);
+
+    private CuttingProject? MissingLetterProject => CurrentOrder is { } order
+        ? order.IncludedProjects.FirstOrDefault(project => !order.Specifications.Any(s => s.Id == project.Id))
+        : null;
+    private static string LetterNeedsCalculation(CuttingProject project) =>
+        $"Проект «{project.Name}» ждёт расчёта. Сохраните спецификацию и нажмите «Рассчитать».";
+    internal bool LetterNeedsCopyCheck => RequiresDatabaseRefresh || IsCurrentCardStale || ResultIsStale ||
+        _generatedResultText is not null && MissingLetterProject is not null;
+
     public bool IsResultTab => OrderTabIndex == 1;
     public bool CanEditResult => CanUse && IsCardVisible && !_isCopyingResult && !IsCopyingCuttingTask;
     private string? ResultGenerationProblem => !CanEditResult ? "Дождитесь завершения операции или откройте заявку." :
+        IsCurrentCardStale && HasCurrentCardEdits && !RequiresDatabaseRefresh
+            ? "Откройте «Обновить карточку…» и проверьте несохранённые правки." :
         CardActionProblem ?? (HasIncludedCalculationEdits ? "Сохраните или отмените изменения перед формированием результата." :
         HasIncludedReportWork ? "Уточните расчёты найденных спецификаций перед формированием результата." :
         CurrentOrder?.HasProjectRename == true ? "Завершите изменение параметров проекта." :
-        HasUnselectedVariant ? "Выберите актуальный вариант для каждой включённой позиции." :
-        CurrentOrder?.PendingProjectCount > 0 ? "Нажмите «Рассчитать»: программа найдёт спецификации включённых проектов." :
+        MissingLetterProject is { } missing ? LetterNeedsCalculation(missing) :
         CurrentOrder?.ActiveSpecifications.Any() != true ? "Добавьте или включите проект и сохраните его расчёт." : null);
     public bool CanGenerateResult => ResultGenerationProblem is null;
     public bool CanUpdateStaleLetter => ResultIsStale && CanGenerateResult;
+    public string UpdateLetterCaption => HasManualResultText ? "Сверить письмо" : "Обновить письмо";
     public bool CanOpenResult => CanEditResult && (ResultText.Length > 0 || CanGenerateResult);
     public string GenerateResultHint => ResultGenerationProblem ?? "Сформировать результат по сохранённым расчётам";
     public string OpenResultHint => CanEditResult && ResultText.Length > 0 ? "Открыть текущий результат с ручными правками" : GenerateResultHint;
     public bool CanCopyResult => CanEditResult && !string.IsNullOrWhiteSpace(ResultText);
     public bool CanClearResult => CanEditResult && ResultText.Length > 0;
     public string CopyResultHint => !CanEditResult ? "Дождитесь завершения операции или откройте заявку." :
-        !CanCopyResult ? "Сформируйте или введите текст результата." : "Копировать весь текущий текст с размером шрифта и цветом";
+        !CanCopyResult ? "Сформируйте или введите текст результата." :
+        LetterNeedsCopyCheck && ResultGenerationProblem is { } problem ? problem :
+        ResultIsStale ? "Проверить и скопировать письмо" : "Копировать весь текущий текст с размером шрифта и цветом";
     public string ClearResultHint => !CanEditResult ? "Дождитесь завершения операции или откройте заявку." :
         CanClearResult ? "Очистить текст результата с возможностью отмены" : "В результате нет текста для очистки.";
     public bool CanUndoClearResult => CanEditResult && ResultText.Length == 0 && _clearedResult is { } undo &&
         ReferenceEquals(undo.Source, _store) && CurrentOrder?.Id == undo.OrderId && undo.Revision == _resultTextRevision;
     public string GenerateResultCaption => ResultText.Length == 0 ? "Сформировать" : "Сформировать заново";
     public string ResultStatus => _resultFeedback.Length == 0 && !ResultIsStale && HasCurrentAttachmentsNotice ? _attachmentsNotice!.Value.Text :
-        (_resultFeedback.Length == 0 && ResultText.Length == 0 && !ResultIsStale ? ResultGenerationProblem ?? "" : _resultFeedback) + (ResultIsStale ?
+        (_resultFeedback.Length == 0 && ResultText.Length == 0 && !ResultIsStale ? ResultGenerationProblem ?? "" : _resultFeedback) + (ResultIsStale && !_resultFeedbackError ?
         (_resultFeedback.Length > 0 ? " · " : "") + "Данные заявки изменились — сформируйте заново" : "");
     public bool HasResultStatusError => _resultFeedbackError || ResultIsStale ||
         _resultFeedback.Length == 0 && HasCurrentAttachmentsNotice && _attachmentsNotice!.Value.Error;
@@ -147,7 +174,8 @@ public partial class WorkflowViewModel
         foreach (var name in new[] { nameof(IsResultTab), nameof(CanEditResult), nameof(CanCopyResult), nameof(CanClearResult),
             nameof(CanOpenResult), nameof(CanGenerateResult), nameof(OpenResultHint), nameof(GenerateResultHint),
             nameof(CopyResultHint), nameof(ClearResultHint),
-            nameof(CanUndoClearResult), nameof(CanUpdateStaleLetter), nameof(GenerateResultCaption), nameof(ResultStatus), nameof(HasResultStatusError) }) OnPropertyChanged(name);
+            nameof(CanUndoClearResult), nameof(CanUpdateStaleLetter), nameof(UpdateLetterCaption), nameof(GenerateResultCaption),
+            nameof(ResultStatus), nameof(HasResultStatusError) }) OnPropertyChanged(name);
         OnPropertyChanged(nameof(CanOpenLetterAttachments));
         OnPropertyChanged(nameof(LetterAttachmentsHint));
         OpenResultCommand.NotifyCanExecuteChanged(); GenerateResultCommand.NotifyCanExecuteChanged();
@@ -163,8 +191,14 @@ public partial class WorkflowViewModel
 
     internal bool KeepCurrentManualResult()
     {
-        if (!HasManualResultText || ResultIsStale || !CanGenerateResult) return false;
-        SetResultFeedback("Расчёт актуален. Ручной текст сохранён.", transient: true); return true;
+        if (!HasManualResultText || !CanGenerateResult) return false;
+        if (ResultIsStale)
+        {
+            if (PrepareResultGeneration() is not { } current || current.Text != _generatedResultText) return false;
+            ResultIsStale = false;
+        }
+        SetResultFeedback("Расчёт актуален. Ручной текст сохранён.", transient: true);
+        return true;
     }
 
     private void RefreshResultAfterCommentSave(WorkflowOrder before, WorkflowOrder after)
@@ -205,12 +239,20 @@ public partial class WorkflowViewModel
         { SetResultFeedback(ex.Message, true); return null; }
     }
 
-    internal bool ApplyResultGeneration(WorkflowResultGeneration draft, bool openResult = true)
+    internal bool ApplyResultGeneration(WorkflowResultGeneration draft, bool openResult = true, bool keepManualText = false)
     {
         if (PrepareResultGeneration() is not { } latest) return false;
         if (!ReferenceEquals(draft.Source, latest.Source) || draft.OrderId != latest.OrderId || draft.Version != latest.Version ||
             draft.PreviousText != latest.PreviousText || draft.Text != latest.Text)
         { SetResultFeedback("Данные или текст изменились. Сформируйте результат заново.", true); return false; }
+        if (keepManualText)
+        {
+            if (!ResultIsStale || !latest.NeedsConfirmation) return false;
+            _generatedResultText = latest.Text;
+            ResultIsStale = false;
+            SetResultFeedback("Ручной текст проверен", transient: true);
+            return true;
+        }
         SetGeneratedResult(draft.Text, openResult, "Результат сформирован");
         return true;
     }
@@ -250,9 +292,44 @@ public partial class WorkflowViewModel
         SetResultFeedback("Очистка отменена", transient: true);
     }
 
-    public async Task CopyResultAsync(IResultClipboard clipboard)
+    private async Task<bool> RefreshLetterForCopyAsync(Func<WorkflowResultGeneration, Task<WorkflowLetterReviewDecision>>? review)
+    {
+        if (PrepareResultGeneration() is not { } draft)
+        {
+            OrderTabIndex = 1;
+            return false;
+        }
+        if (!draft.NeedsConfirmation)
+        {
+            SetGeneratedResult(draft.Text, openResult: false, "Письмо обновлено");
+            return true;
+        }
+        if (draft.Text == _generatedResultText)
+        {
+            ResultIsStale = false;
+            return true;
+        }
+        if (review is null)
+        {
+            OrderTabIndex = 1;
+            SetResultFeedback("Расчёт изменился. Сверьте письмо. Ручной текст сохранён.", true);
+            return false;
+        }
+
+        var decision = await review(draft);
+        if (decision == WorkflowLetterReviewDecision.Cancel) return false;
+        if (ApplyResultGeneration(draft, openResult: false, keepManualText: decision == WorkflowLetterReviewDecision.KeepManual))
+            return true;
+        OrderTabIndex = 1;
+        return false;
+    }
+
+    public Task CopyResultAsync(IResultClipboard clipboard) => CopyResultAsync(clipboard, review: null);
+
+    internal async Task CopyResultAsync(IResultClipboard clipboard, Func<WorkflowResultGeneration, Task<WorkflowLetterReviewDecision>>? review)
     {
         if (!CanCopyResult) return;
+        if (LetterNeedsCopyCheck && (!await RefreshLetterForCopyAsync(review) || !CanCopyResult)) return;
         var source = _store; var id = _openOrderId; var text = ResultText; var style = _resultStyle; var revision = _resultTextRevision;
         bool Current() => !_cuttingTaskDetached && ReferenceEquals(source, _store) && _openOrderId == id &&
             revision == _resultTextRevision && ResultText == text && _resultStyle == style;

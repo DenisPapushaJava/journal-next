@@ -285,6 +285,14 @@ public sealed class WorkflowAutomaticCalculationTests
             prompt.FindControl<Button>("ReplaceWorkflowResult")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             await Until(() => window.OwnedWindows.Count == 0 && f.Model.ResultText != "Ручной результат");
             Assert.False(f.Model.ResultIsStale); Assert.Equal(0, f.Model.OrderTabIndex);
+
+            var manual = f.Model.ResultText + "Согласовано с менеджером.";
+            f.Model.ResultText = manual;
+            f.Model.OrderTabIndex = 1; Pump();
+            Click(window.FindControl<Button>("GenerateWorkflowResult")!);
+            await Until(() => f.Model.ResultStatus.Contains("Ручной текст сохранён", StringComparison.Ordinal));
+            Assert.Empty(window.OwnedWindows);
+            Assert.Equal(manual, f.Model.ResultText);
         }
         finally { foreach (var dialog in window.OwnedWindows.ToArray()) dialog.Close(); WorkflowTestWindows.Close(window); }
     }
@@ -326,23 +334,30 @@ public sealed class WorkflowAutomaticCalculationTests
     }
 
     [Fact]
-    public async Task FirstCalculationUsesTheCurrentProjectBendingWhenACoworkerChangesIt()
+    public async Task FirstCalculationUsesTheCurrentPlannedOperationsWhenACoworkerChangesThem()
     {
         using var f = new ProjectFixture(); await f.InitializeAsync(); var project = await f.AddAsync();
         await f.Model.SetPlannedProjectBendingAsync(project.Id, true); Assert.Null(f.Model.Error);
+        await f.Model.SetPlannedProjectChamferAsync(project.Id, true); Assert.Null(f.Model.Error);
         await ProjectFixture.WriteAsync(project);
         var review = await f.ReviewAsync();
         Assert.True(review.Candidates[0].Draft!.HasBending);
+        Assert.True(review.Candidates[0].Draft!.HasChamfer);
         review.Candidates[0].Draft!.Coefficient = "1,3";
 
         var order = (await f.Store.ReadAsync(Token)).Orders.Single();
         await f.Store.WriteOrderAsync(order.Id, order.Version, w => WorkflowProjects.SetPlannedBending(
             w, order.Id, order.Version, project.Id, false, order.TechnologistId, DateTimeOffset.UtcNow), Token);
 
+        order = (await f.Store.ReadAsync(Token)).Orders.Single();
+        await f.Store.WriteOrderAsync(order.Id, order.Version, w => WorkflowProjects.SetPlannedChamfer(
+            w, order.Id, order.Version, project.Id, false, order.TechnologistId, DateTimeOffset.UtcNow), Token);
+
         var calculated = Assert.IsType<WorkflowReportReviewViewModel>(await f.Model.CalculateOrderAsync(Token));
         Assert.Empty(calculated.GuidedCandidates);
         var saved = (await f.Store.ReadAsync(Token)).Orders.Single().Specifications.Single().Current.Parameters;
         Assert.False(saved.HasBending);
+        Assert.False(saved.HasChamfer);
         Assert.Equal(1.3m, saved.ManualCoefficient);
     }
 

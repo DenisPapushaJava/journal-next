@@ -88,10 +88,14 @@ public sealed class WorkflowPersistentHandoffTests
         Assert.Contains(WorkflowMdbSchema.UpgradeSql(4), sql => sql.StartsWith("CREATE TABLE [project_shop_handoff_inputs]", StringComparison.Ordinal));
         const string upgradeComment = "ALTER TABLE [specifications] ALTER COLUMN [comment] LONGTEXT";
         const string upgradeBending = "ALTER TABLE [cutting_projects] ADD COLUMN [planned_bending] BIT";
-        Assert.Equal(["ALTER TABLE [machines] ADD COLUMN [shop_folder_name] TEXT(255)", upgradeComment, upgradeBending], WorkflowMdbSchema.UpgradeSql(5));
-        Assert.Equal([upgradeComment, upgradeBending], WorkflowMdbSchema.UpgradeSql(6));
-        Assert.Equal(upgradeBending, Assert.Single(WorkflowMdbSchema.UpgradeSql(7)));
-        Assert.Empty(WorkflowMdbSchema.UpgradeSql(8));
+        const string upgradeInclusion = "ALTER TABLE [cutting_projects] ADD COLUMN [project_inclusion] LONG";
+        const string upgradeChamfer = "ALTER TABLE [cutting_projects] ADD COLUMN [planned_chamfer] BIT";
+        Assert.Equal(["ALTER TABLE [machines] ADD COLUMN [shop_folder_name] TEXT(255)", upgradeComment, upgradeBending, upgradeInclusion, upgradeChamfer], WorkflowMdbSchema.UpgradeSql(5));
+        Assert.Equal([upgradeComment, upgradeBending, upgradeInclusion, upgradeChamfer], WorkflowMdbSchema.UpgradeSql(6));
+        Assert.Equal([upgradeBending, upgradeInclusion, upgradeChamfer], WorkflowMdbSchema.UpgradeSql(7));
+        Assert.Equal([upgradeInclusion, upgradeChamfer], WorkflowMdbSchema.UpgradeSql(8));
+        Assert.Equal(upgradeChamfer, Assert.Single(WorkflowMdbSchema.UpgradeSql(9)));
+        Assert.Empty(WorkflowMdbSchema.UpgradeSql(WorkflowMdbSchema.Version));
         Assert.Throws<WorkflowValidationException>(() => WorkflowMdbSchema.UpgradeSql(0).ToArray());
     }
 

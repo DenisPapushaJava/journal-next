@@ -54,7 +54,7 @@ public sealed class WorkflowTrashTests
         Assert.Throws<WorkflowValidationException>(() => WorkflowChanges.SaveSpecification(deleted, order.Id, trash.Version, project.Id,
             revision.Parameters, revision.DocumentNumber, revision.DocumentDate, actor, DateTimeOffset.UtcNow));
         Assert.Throws<WorkflowValidationException>(() => WorkflowProjects.Add(deleted, order.Id, trash.Version, project, actor, DateTimeOffset.UtcNow));
-        Assert.Throws<WorkflowValidationException>(() => WorkflowProjects.Select(deleted, order.Id, trash.Version, project.Id, actor, DateTimeOffset.UtcNow));
+        Assert.Throws<WorkflowValidationException>(() => WorkflowProjects.SetIncluded(deleted, order.Id, trash.Version, project.Id, false, actor, DateTimeOffset.UtcNow));
         var absent = Path.Combine(f.DirectoryPath, "must-not-be-created");
         await Assert.ThrowsAsync<WorkflowValidationException>(() => WorkflowProjectFiles.PrepareAsync(absent, trash, "Заказчик",
             deleted.Machines.Single(m => m.Id == project.MachineId), 6, null, DateTimeOffset.Now, TestContext.Current.CancellationToken));

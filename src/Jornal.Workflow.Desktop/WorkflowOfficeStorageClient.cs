@@ -84,7 +84,7 @@ internal sealed partial class WorkflowOfficeStorageClient(WorkflowOfficeStorageS
         if ((request.ShopHandoff?.OrderId ?? request.ProjectHandoffs?.OrderId) is { } orderId)
             AddShopLease(message, orderId, required: true);
         if (write && request.Patch is { } patch) request = request with { Patch = patch with { SupportsPlannedBending = true } };
-        message.Content = JsonContent.Create(request with { Path = "", DatabaseId = settings.DatabaseId }, options: JsonOptions);
+        message.Content = JsonContent.Create(request with { Path = "", DatabaseId = settings.DatabaseId, SupportsProjectInclusion = true }, options: JsonOptions);
         try
         {
             using var response = await SendAsync(http, message, deadline.Token);

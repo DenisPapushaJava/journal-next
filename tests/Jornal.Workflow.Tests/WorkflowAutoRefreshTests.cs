@@ -66,6 +66,38 @@ public sealed class WorkflowAutoRefreshTests
         Assert.True(f.Model.HasCardReview); Assert.Empty(f.Model.Orders);
     }
     [AvaloniaFact]
+    public async Task LetterCopyFlowShowsExistingCardReviewWhenF5CannotReloadDirtyInputs()
+    {
+        using var f = await Fixture.Create(ready: true);
+        f.Model.GenerateResultCommand.Execute(null);
+        var original = f.Model.ResultText;
+        var draft = f.Model.SelectedDraft!;
+        draft.Length = "35";
+        f.Change(order => order with { Blcb = "009337", Version = order.Version + 1 });
+        Assert.Equal(WorkflowRefreshOutcome.Refreshed, await f.Model.RefreshAutomaticallyAsync(false, token: Token));
+        Assert.True(f.Model.IsCurrentCardStale);
+        Assert.True(f.Model.HasCardReview);
+        Assert.False(f.Model.RequiresDatabaseRefresh);
+        await f.Model.ReloadCommand.ExecuteAsync(null);
+        Assert.Contains("Сохраните или отмените изменения", f.Model.Error);
+        var clipboard = new LetterClipboard();
+        await f.Model.CopyResultAsync(clipboard);
+        Assert.Null(clipboard.Copied);
+        Assert.Equal(original, f.Model.ResultText);
+        Assert.Same(draft, f.Model.SelectedDraft);
+        Assert.Equal("35", draft.Length);
+        Assert.Contains("Обновить карточку", f.Model.ResultStatus);
+        Assert.DoesNotContain("F5", f.Model.ResultStatus);
+    }
+
+    private sealed class LetterClipboard : Jornal.Desktop.Clipboard.IResultClipboard
+    {
+        internal string? Copied;
+        public Task WriteAsync(Jornal.Core.Results.ResultClipboardContent content)
+        { Copied = content.Text; return Task.CompletedTask; }
+    }
+
+    [AvaloniaFact]
     public async Task CleanChangedCardKeepsProjectAndMarksManualLetterStale()
     {
         using var f = await Fixture.Create(ready: true); var id = f.Model.SelectedProject!.Project.Id;

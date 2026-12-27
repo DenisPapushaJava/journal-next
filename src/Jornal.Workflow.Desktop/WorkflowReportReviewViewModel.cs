@@ -91,20 +91,27 @@ public partial class WorkflowReportCandidate : ObservableObject
         Conflicts.Any(c => c.Selection < 0) ? "Выберите значения спорных полей." :
         NeedsTariffCategory ? "В отчёте HansLaser нет известной категории тарифа. Выберите её ниже." :
         Draft?.MaterialNeedsReview == true && !Draft.MaterialConfirmed ? "Проверьте материал." :
-        Draft is not null && !MatchesProject ?
-            "Толщина или станок отличаются от проекта. Подготовьте другой вариант." :
+        ProjectMismatch is { } mismatch ? mismatch :
         !_hasManualEdits && Snapshot?.Parsed.Issues.FirstOrDefault(i => i.Severity == SpecificationIssueSeverity.Error) is { } issue ? issue.Message :
         Draft is { } tariffDraft && string.IsNullOrWhiteSpace(tariffDraft.PricePerMeter) ?
             $"Не найден тариф: {tariffDraft.Machine}, {tariffDraft.Thickness} мм, {tariffDraft.MaterialGroup}. Нажмите «Настроить тариф»." :
         Draft?.CalculationError ?? (Ready ? "Тариф и ручной коэффициент сохранены; будет принята копия отчёта." : Status));
     public string Total => UnconfirmedMaterialQuote is { } preview ? SpecificationDraft.Money(preview.TotalCost) + " ₽" : Draft?.TotalText ?? (_existing is { } saved ? SpecificationDraft.Money(saved.Current.Calculation.TotalCost) + " ₽" : "—");
-    private bool MatchesProject
+    private bool MatchesProject => Draft is not null && ProjectMismatch is null;
+    private string? ProjectMismatch
     {
         get
         {
-            try { return Draft is { } d && d.MachineId == Project.MachineId &&
-                    SpecificationDraft.Decimal(d.Thickness, "толщину") == Project.ThicknessMm; }
-            catch (WorkflowValidationException) { return false; }
+            if (Draft is not { } draft) return null;
+            if (draft.MachineId != Project.MachineId)
+                return "В спецификации указан другой станок. Проверьте файл или измените параметры проекта.";
+            try
+            {
+                var thickness = SpecificationDraft.Decimal(draft.Thickness, "толщину");
+                return thickness == Project.ThicknessMm ? null :
+                    $"В проекте {SpecificationDraft.N(Project.ThicknessMm)} мм, в спецификации {SpecificationDraft.N(thickness)} мм. Проверьте файл или измените параметры проекта.";
+            }
+            catch (WorkflowValidationException) { return "Проверьте толщину в спецификации."; }
         }
     }
     public bool Ready
@@ -134,7 +141,11 @@ public partial class WorkflowReportCandidate : ObservableObject
         {
             _inputSourceHash = oldDraft.IncomingReport?.Sha256 ?? oldDraft.Saved?.Report?.Sha256;
             Draft = latestReportWins ? WorkflowCalculationSnapshots.MergeLocal(_existing, project, oldDraft)
-                : _existing is null ? new SpecificationDraft { Id = project.Id, PlannedBendingBaseline = oldDraft.PlannedBendingBaseline }
+                : _existing is null ? new SpecificationDraft
+                {
+                    Id = project.Id, PlannedBendingBaseline = oldDraft.PlannedBendingBaseline,
+                    PlannedChamferBaseline = oldDraft.PlannedChamferBaseline
+                }
                 : new(_existing);
             var values = Parts(Values(oldDraft));
             if (!latestReportWins)
@@ -178,6 +189,8 @@ public partial class WorkflowReportCandidate : ObservableObject
         var machine = _workspace.Machines.Single(m => m.Id == Project.MachineId); source.UseMachine(machine);
         source.HasBending = Project.HasPlannedBending;
         source.PlannedBendingBaseline = Project.HasPlannedBending;
+        source.HasChamfer = Project.HasPlannedChamfer;
+        source.PlannedChamferBaseline = Project.HasPlannedChamfer;
         var needsMaterialReview = source.MaterialNeedsReview;
         Baseline = Values(source);
         Draft = previous ?? (_existing is null ? source : new SpecificationDraft(_existing));

@@ -148,16 +148,26 @@ public sealed partial class WorkflowOfficeStorageTests
     }
 
     [Theory]
-    [InlineData("потерян ответ с заготовкой", true)]
-    [InlineData("запись не началась", true)]
-    [InlineData("потерян ответ с записью", true)]
-    [InlineData("потерян ответ с записью", false)]
-    [InlineData("временный отказ после потери ответа с заготовкой", true)]
-    public async Task RemoteProjectCreationReusesItsIdentityAfterDisconnection(string failure, bool restart)
+    [InlineData("потерян ответ с заготовкой", true, false)]
+    [InlineData("запись не началась", true, false)]
+    [InlineData("потерян ответ с записью", true, false)]
+    [InlineData("потерян ответ с записью", false, false)]
+    [InlineData("временный отказ после потери ответа с заготовкой", true, false)]
+    [InlineData(null, false, true)]
+    [InlineData("потерян ответ с заготовкой", true, true)]
+    [InlineData("потерян ответ с записью", true, true)]
+    [InlineData("ответ с другой позицией", true, true)]
+    public async Task RemoteProjectCreationReusesItsIdentityAfterDisconnection(string? failure, bool restart, bool variant)
     {
         using var fixture = new ProjectFixture();
         await fixture.InitializeAsync();
         var token = TestContext.Current.CancellationToken;
+        var source = variant ? await fixture.AddAsync() : null;
+        if (source is not null)
+        {
+            await ProjectFixture.WriteAsync(source);
+            await fixture.AcceptAsync();
+        }
         var original = await fixture.Store.ReadAsync(token);
         Directory.CreateDirectory(original.ProjectRoot!);
         var order = Assert.Single(original.Orders);
@@ -168,16 +178,18 @@ public sealed partial class WorkflowOfficeStorageTests
         var writes = 0;
         var rejectRetry = failure == "временный отказ после потери ответа с заготовкой";
         var losePreparationReply = rejectRetry || failure == "потерян ответ с заготовкой";
+        var wrongItem = failure == "ответ с другой позицией";
         using var http = new HttpClient(new Handler(async (message, cancellation) =>
         {
             var path = message.RequestUri!.AbsolutePath;
             if (path.EndsWith("/capabilities", StringComparison.Ordinal))
-                return Reply(new { guardedCalculation = true, plannedBending = true });
+                return Reply(new { guardedCalculation = true, plannedBending = true, plannedChamfer = true });
             if (path.EndsWith("/prepare", StringComparison.Ordinal))
             {
                 var request = (await message.Content!.ReadFromJsonAsync<WorkflowOfficeProjectPreparation>(cancellation))!;
                 var target = Assert.Single(office.Book.Orders);
                 Assert.Equal(target.Version, request.OrderVersion);
+                Assert.Equal(source?.ItemId, request.ItemId);
                 if (rejectRetry && prepared.Count == 1)
                 {
                     rejectRetry = false;
@@ -189,15 +201,17 @@ public sealed partial class WorkflowOfficeStorageTests
                 var machine = office.Book.Machines.Single(m => m.Id == request.MachineId);
                 var project = await WorkflowProjectFiles.PrepareRemoteAsync(original.ProjectRoot!, target, "Заказчик", machine,
                     request.ThicknessMm, request.ItemId, request.ProjectId, DateTimeOffset.Now, cancellation, request.HasPlannedBending);
+                project = project with { HasPlannedChamfer = request.HasPlannedChamfer };
                 prepared.Add(project);
                 if (losePreparationReply && prepared.Count == 1)
                     throw new HttpRequestException("Ответ с заготовкой потерян.");
-                return Reply(project);
+                return Reply(wrongItem && prepared.Count == 1 ? project with { ItemId = Guid.NewGuid() } : project);
             }
             Assert.EndsWith("/database", path);
             var access = (await message.Content!.ReadFromJsonAsync<WorkflowAccessRequest>(cancellation))!;
             operations.Add(access.Operation);
-            if (access.Operation == WorkflowAccessOperation.Apply && ++writes == 1 && !losePreparationReply)
+            if (access.Operation == WorkflowAccessOperation.Apply && ++writes == 1 &&
+                failure is not null && !losePreparationReply && !wrongItem)
             {
                 if (failure == "потерян ответ с записью") await office.SendAsync(access, cancellation);
                 throw new HttpRequestException("Ответ MDB потерян.");
@@ -215,21 +229,67 @@ public sealed partial class WorkflowOfficeStorageTests
             return model;
         }
 
+        void OpenForm(WorkflowViewModel model)
+        {
+            if (source is null)
+            {
+                model.AddProjectCommand.Execute(null);
+                return;
+            }
+            var row = Assert.Single(model.Projects, row => row.Project.Id == source.Id);
+            Assert.True(row.CanCreateVariant);
+            model.SelectedProject = row;
+            model.RedoProjectCommand.Execute(null);
+            Assert.True(model.IsPlanning);
+            Assert.Equal("Другой вариант позиции", model.PlanTitle);
+        }
+
+        void AssertVariant(WorkflowViewModel model, CuttingProject created, WorkflowOrder latest)
+        {
+            if (source is null) return;
+            Assert.Equal(source.ItemId, created.ItemId);
+            Assert.Equal(2, created.Variant);
+            Assert.Equal(source, Assert.Single(latest.ActiveProjects, project => project.Id == source.Id));
+            Assert.Equal(source.Id, Assert.Single(latest.ActiveSpecifications).Id);
+            Assert.Equal(Assert.Single(original.Orders).CuttingTotal, latest.CuttingTotal);
+            var firstRow = Assert.Single(model.Projects, row => row.Project.Id == source.Id);
+            var newRow = Assert.Single(model.Projects, row => row.Project.Id == created.Id);
+            Assert.Equal("1-1", firstRow.Position);
+            Assert.Equal("1-2", newRow.Position);
+            Assert.True(firstRow.DisplayedIncluded);
+            Assert.False(newRow.DisplayedIncluded);
+        }
+
         var first = await OpenOrderAsync();
         try
         {
-            first.AddProjectCommand.Execute(null);
+            OpenForm(first);
             first.PlanMachine = first.ProjectMachines.Single(m => m.Name == "Лазер");
             first.PlanThickness = "6";
             first.PlanHasBending = true;
+            first.PlanHasChamfer = true;
             await first.CreateProjectCommand.ExecuteAsync(null);
+            if (failure is null)
+            {
+                Assert.Null(first.Error);
+                var created = Assert.Single(prepared);
+                Assert.Equal(created.Id, first.SelectedProject?.Project.Id);
+                Assert.True(Assert.Single(first.Projects, row => row.Project.Id == created.Id).Project.HasPlannedChamfer);
+                Assert.Equal(1, writes);
+                Assert.Single(Directory.EnumerateFiles(receipts, "remote-*.json"));
+                var savedOrder = Assert.Single(office.Book.Orders);
+                Assert.Equal(2, savedOrder.Projects.Length);
+                AssertVariant(first, created, savedOrder);
+                return;
+            }
             Assert.NotNull(first.Error);
+            if (wrongItem) Assert.Equal(0, writes);
         }
-        finally { if (restart) first.Detach(); }
+        finally { if (restart || failure is null) first.Detach(); }
 
         var before = Assert.Single(prepared);
         await File.WriteAllTextAsync(before.NativePath!, "Рабочий файл изменён в офисе.", token);
-        var later = before with { Id = Guid.NewGuid(), ItemId = Guid.NewGuid(), Name = "Новый офисный проект", NativePath = null };
+        var later = before with { Id = Guid.NewGuid(), ItemId = Guid.NewGuid(), Variant = 1, Name = "Новый офисный проект", NativePath = null };
         var current = Assert.Single(office.Book.Orders);
         var alreadySaved = failure == "потерян ответ с записью";
         var expected = alreadySaved ? before with { HasPlannedBending = false } : before;
@@ -246,8 +306,9 @@ public sealed partial class WorkflowOfficeStorageTests
         {
             var prepBefore = prepared.Count;
             var writesBefore = writes;
-            if (restart) resumed.AddProjectCommand.Execute(null);
+            if (restart) OpenForm(resumed);
             Assert.True(resumed.PlanHasBending);
+            Assert.True(resumed.PlanHasChamfer);
             Assert.Equal("6", resumed.PlanThickness);
             Assert.Equal(prepBefore, prepared.Count);
             Assert.Equal(writesBefore, writes);
@@ -269,9 +330,10 @@ public sealed partial class WorkflowOfficeStorageTests
             Assert.False(resumed.IsPlanning);
             var latest = Assert.Single(office.Book.Orders);
             Assert.Equal("010021", latest.Blcb);
-            Assert.Equal(2, latest.Projects.Length);
+            Assert.Equal(variant ? 3 : 2, latest.Projects.Length);
             Assert.Contains(later, latest.Projects);
             Assert.Contains(expected, latest.Projects);
+            AssertVariant(resumed, expected, latest);
             Assert.Equal(alreadySaved ? 1 : 2, prepared.Count);
             Assert.Equal(writesBefore + (alreadySaved ? 0 : 1), writes);
             Assert.All(prepared, project => Assert.Equal(before.NativePath, project.NativePath));
@@ -451,6 +513,159 @@ public sealed partial class WorkflowOfficeStorageTests
             Assert.DoesNotContain(model.OfflineJournal!.Orders, row => row.Id == id);
         }
         finally { release.TrySetResult(); model.Detach(); }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RemoteReplacementPreparesOnTheServerAndSavesOneCompatiblePatch(bool rejectFirstPreparation)
+    {
+        using var fixture = new ProjectFixture();
+        await fixture.InitializeAsync();
+        var original = await fixture.AddAsync();
+        var token = TestContext.Current.CancellationToken;
+        var book = await fixture.Store.ReadAsync(token);
+        var order = Assert.Single(book.Orders);
+        var office = new MemoryMdb { Book = book };
+        var machine = book.Machines.Single(machine => machine.Name == "ГАР");
+        Guid? preparedId = null;
+        using var http = new HttpClient(new Handler(async (message, cancellation) =>
+        {
+            var path = message.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/capabilities", StringComparison.Ordinal))
+                return Reply(new { guardedCalculation = true, plannedBending = true });
+            if (path.EndsWith("/projects/prepare", StringComparison.Ordinal))
+            {
+                var preparation = Assert.IsType<WorkflowOfficeProjectPreparation>(
+                    await message.Content!.ReadFromJsonAsync<WorkflowOfficeProjectPreparation>(cancellation));
+                Assert.Equal(original.ItemId, preparation.ItemId);
+                if (rejectFirstPreparation)
+                {
+                    rejectFirstPreparation = false;
+                    return new(HttpStatusCode.NotFound) { Content = JsonContent.Create(new
+                    {
+                        error = "project-folder-unavailable",
+                        projectPreparationRejected = true
+                    }) };
+                }
+                Assert.Null(preparedId);
+                preparedId = preparation.ProjectId;
+                var customer = book.Customers.Single(customer => customer.Id == order.CustomerId).Name;
+                return Reply(await WorkflowProjectFiles.PrepareRemoteAsync(book.ProjectRoot!, order, customer, machine,
+                    preparation.ThicknessMm, preparation.ItemId, preparation.ProjectId, DateTimeOffset.Now, cancellation));
+            }
+            Assert.EndsWith("/database", path);
+            var request = Assert.IsType<WorkflowAccessRequest>(await message.Content!.ReadFromJsonAsync<WorkflowAccessRequest>(cancellation));
+            if (request.Operation == WorkflowAccessOperation.Apply)
+            {
+                var change = Assert.Single(request.Patch!.Orders);
+                Assert.Equal(order.Version, change.ExpectedVersion);
+                Assert.Equal(preparedId, Assert.Single(change.Value!.IncludedProjects).Id);
+                Assert.All(change.Value.Projects, project => Assert.Equal(ProjectInclusion.Inherited, project.Inclusion));
+            }
+            return Reply(await office.SendAsync(request, cancellation));
+        }));
+        var profile = Directory.CreateDirectory(Path.Combine(fixture.DirectoryPath, "home")).FullName;
+        var model = RemoteCreationModel(office, order.TechnologistId, profile, http);
+        try
+        {
+            await model.ReloadCommand.ExecuteAsync(null);
+            model.SelectedOrder = Assert.Single(model.Orders);
+            var row = Assert.Single(model.Projects);
+            Assert.True(row.CanEdit);
+            var editor = Assert.IsType<WorkflowProjectEditorViewModel>(model.CreateProjectEditor(original.Id));
+            Assert.True(editor.UsesReplacement);
+            editor.Machine = machine;
+            editor.Thickness = "8";
+            var willReject = rejectFirstPreparation;
+            await editor.SaveCommand.ExecuteAsync(null);
+            if (willReject)
+            {
+                Assert.False(editor.WasSaved);
+                Assert.Contains("папка проекта недоступна", editor.Error);
+                Assert.True(editor.CanEdit);
+                Assert.DoesNotContain(office.Requests, request => request.Operation == WorkflowAccessOperation.Apply);
+                editor.Thickness = "9";
+                await editor.SaveCommand.ExecuteAsync(null);
+            }
+            Assert.Null(editor.Error);
+            Assert.True(editor.WasSaved);
+            Assert.Single(office.Requests, request => request.Operation == WorkflowAccessOperation.Apply);
+            var saved = Assert.Single(office.Book.Orders);
+            var next = Assert.Single(saved.IncludedProjects);
+            Assert.Equal(preparedId, next.Id);
+            Assert.Equal(original.Id, Assert.Single(saved.Projects, project => project.IsDeleted).Id);
+            Assert.True(File.Exists(original.NativePath));
+            Assert.True(File.Exists(next.NativePath));
+        }
+        finally { model.Detach(); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RemoteLetterCopyFlowRefreshesFromSavedCalculationsWithoutAnotherRequest(bool loseWriteReply)
+    {
+        using var fixture = new ProjectFixture();
+        await fixture.InitializeAsync();
+        var first = await fixture.AddAsync();
+        await ProjectFixture.WriteAsync(first); await fixture.AcceptAsync();
+        var second = await fixture.AddAsync("Плазма");
+        await ProjectFixture.WriteAsync(second); await fixture.AcceptAsync();
+        var token = TestContext.Current.CancellationToken;
+        var book = await fixture.Store.ReadAsync(token);
+        var order = Assert.Single(book.Orders);
+        var office = new MemoryMdb { Book = book };
+        var requests = 0;
+        using var http = new HttpClient(new Handler(async (message, cancellation) =>
+        {
+            requests++;
+            Assert.EndsWith("/database", message.RequestUri!.AbsolutePath);
+            var access = Assert.IsType<WorkflowAccessRequest>(await message.Content!.ReadFromJsonAsync<WorkflowAccessRequest>(cancellation));
+            var reply = await office.SendAsync(access, cancellation);
+            if (loseWriteReply && access.Operation == WorkflowAccessOperation.Apply)
+                throw new HttpRequestException("Состав изменён в MDB, ответ потерян.");
+            return Reply(reply);
+        }));
+        var profile = Directory.CreateDirectory(Path.Combine(fixture.DirectoryPath, "home")).FullName;
+        var model = RemoteCreationModel(office, order.TechnologistId, profile, http);
+        try
+        {
+            await model.ReloadCommand.ExecuteAsync(null);
+            model.SelectedOrder = Assert.Single(model.Orders);
+            model.GenerateResultCommand.Execute(null);
+            Assert.Contains("ЛАЗЕР", model.ResultText);
+            await model.SetProjectIncludedAsync(first.Id, false);
+            if (loseWriteReply)
+            {
+                Assert.True(model.RequiresDatabaseRefresh);
+                Assert.False(model.ResultIsStale);
+                Assert.Equal(second.Id, Assert.Single(Assert.Single(office.Book.Orders).IncludedProjects).Id);
+                var countBeforeCheck = requests;
+                string? unconfirmedCopy = null;
+                await model.CopyResultAsync(new LetterClipboard(text => unconfirmedCopy = text));
+                Assert.Equal(countBeforeCheck, requests);
+                Assert.Null(unconfirmedCopy);
+                Assert.Contains("F5", model.ResultStatus);
+                await model.ReloadCommand.ExecuteAsync(null);
+            }
+            Assert.Null(model.Error);
+            Assert.True(model.ResultIsStale);
+            var beforeCopy = requests;
+            string? copied = null;
+            await model.CopyResultAsync(new LetterClipboard(text => copied = text));
+            Assert.Equal(beforeCopy, requests);
+            Assert.False(model.ResultIsStale);
+            Assert.DoesNotContain("ЛАЗЕР", copied);
+            Assert.Contains("ПЛАЗМА", copied);
+        }
+        finally { model.Detach(); }
+    }
+
+    private sealed class LetterClipboard(Action<string> record) : Jornal.Desktop.Clipboard.IResultClipboard
+    {
+        public Task WriteAsync(Jornal.Core.Results.ResultClipboardContent content)
+        { record(content.Text); return Task.CompletedTask; }
     }
 
     private static WorkflowViewModel RemoteCreationModel(MemoryMdb office, Guid actor, string profile, HttpClient http)
