@@ -265,6 +265,8 @@ public sealed class WorkflowResultWorkspaceTests
             var menu = editor.ContextFlyout!; menu.ShowAt(editor); Pump(); Assert.True(menu.IsOpen);
             window.FindControl<MenuItem>("ResultMenuSelectAll")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
             Assert.Equal(editor.Text, editor.SelectedText); menu.Hide();
+            // Recalculation publishes attachments on a background task that owns publish.lock until completion.
+            await Until(() => f.Model.CanOpenLetterAttachments);
             Assert.Equal(afterCalculation, JsonSerializer.Serialize(await f.Store.ReadAsync(Token))); Assert.Empty(log.Errors);
         }
         finally { foreach (var child in window.OwnedWindows.ToArray()) child.Close(); WorkflowTestWindows.Close(window); }
